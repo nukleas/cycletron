@@ -3268,7 +3268,7 @@ mod agent_eval {
 
             for prompt in &prompts {
                 eprintln!("\n### [{arm}] {prompt}");
-                let tempo = state.config.lock().audio.default_tempo;
+                let tempo = state.user_settings.lock().default_tempo();
                 let mut session = Session::new(tempo);
                 if let Some(code) = &seed {
                     session.set_pattern(code.clone());

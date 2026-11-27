@@ -6,6 +6,8 @@
  *   4. Rust ↔ TS LLM provider preset parity (`settings.rs` vs `providers.ts`)
  *   5. Rust ↔ Web-backend `songForm` (`pickrestart_sections`) behavioral parity
  *   6. Rust domain crate layering DAG (no cycles, no upward app dependencies)
+ *   7. End-to-end TS ↔ Rust Tauri IPC command contract (`invoke*` vs `build.rs`)
+ *   8. Bounded HTTP client construction across Rust crates and `src-tauri`
  */
 
 import assert from 'node:assert/strict';
@@ -313,4 +315,63 @@ test('Rust domain crates form a strict layered DAG without app dependencies', ()
         visited.add(node);
     }
     for (const crateName of deps.keys()) visit(crateName);
+});
+
+test('UI Tauri invoke calls match registered Rust IPC commands', () => {
+    const buildRs = readFileSync(join(REPO_ROOT, 'src-tauri/build.rs'), 'utf8');
+    const block = buildRs.split('COMMANDS')[1]?.split('];')[0] ?? '';
+    const rustCommands = new Set([...block.matchAll(/"([a-z0-9_]+)"/g)].map((m) => m[1]));
+    assert.ok(rustCommands.size >= 100, 'expected COMMANDS list in src-tauri/build.rs');
+
+    const invokeRe = /\b(?:invoke|invokeSilent|invokeRaw)\s*(?:<[\s\S]*?>)?\s*\(\s*['"]([a-z0-9_]+)['"]/g;
+    const uiCommands = new Set();
+    for (const file of walkTsFiles(UI_ROOT)) {
+        const src = readFileSync(file, 'utf8');
+        for (const m of src.matchAll(invokeRe)) {
+            const cmd = m[1];
+            assert.ok(
+                rustCommands.has(cmd),
+                `${relative(REPO_ROOT, file)} invokes unregistered Tauri command '${cmd}'`,
+            );
+            uiCommands.add(cmd);
+        }
+    }
+
+    // Commands retained pending product decision (documented in docs/architecture/TASK_POOL.md).
+    const pendingConfirmation = new Set(['recording_orphans', 'recording_recover']);
+    const uncalled = [...rustCommands].filter(
+        (cmd) => !uiCommands.has(cmd) && !pendingConfirmation.has(cmd),
+    );
+    assert.deepStrictEqual(
+        uncalled.sort(),
+        [],
+        `Rust IPC commands registered without UI callers: ${uncalled.join(', ')}`,
+    );
+});
+
+function walkRsFiles(dir, out = []) {
+    for (const entry of readdirSync(dir, {withFileTypes: true})) {
+        if (entry.name === 'target') continue;
+        const full = join(dir, entry.name);
+        if (entry.isDirectory()) {
+            walkRsFiles(full, out);
+        } else if (entry.isFile() && entry.name.endsWith('.rs')) {
+            out.push(full);
+        }
+    }
+    return out;
+}
+
+test('Rust production code never constructs unbounded reqwest::Client::new()', () => {
+    const rsFiles = [
+        ...walkRsFiles(join(REPO_ROOT, 'crates')),
+        ...walkRsFiles(join(REPO_ROOT, 'src-tauri/src')),
+    ];
+    for (const file of rsFiles) {
+        const prodSrc = readFileSync(file, 'utf8').split('#[cfg(test)]')[0];
+        assert.ok(
+            !prodSrc.includes('reqwest::Client::new()'),
+            `${relative(REPO_ROOT, file)} uses unbounded reqwest::Client::new() instead of a timeout-configured builder`,
+        );
+    }
 });

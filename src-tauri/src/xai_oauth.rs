@@ -258,7 +258,7 @@ pub async fn poll_device_login(
     interval_secs: u64,
     expires_in: u64,
 ) -> Result<OAuthStatus, String> {
-    let client = reqwest::Client::new();
+    let client = oauth_store::http_client();
     let deadline = oauth_store::now_unix() + expires_in as i64;
     let mut interval = Duration::from_secs(interval_secs.max(1));
 

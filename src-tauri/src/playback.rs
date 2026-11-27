@@ -110,26 +110,14 @@ fn write_state_file(app: &AppHandle, snapshot: &PlaybackSnapshot) {
         return;
     };
 
-    let body = match serde_json::to_string_pretty(&StateFile {
+    let target = dir.join("state.json");
+    let state_file = StateFile {
         snapshot,
         pid: std::process::id(),
         updated_ms: chrono::Utc::now().timestamp_millis(),
-    }) {
-        Ok(body) => body,
-        Err(e) => {
-            tracing::warn!("could not serialize playback state: {e}");
-            return;
-        }
     };
 
-    // Atomic rename so a reader never catches a half-written file.
-    let tmp = dir.join(".state.json.tmp");
-    let target = dir.join("state.json");
-    let write = std::fs::create_dir_all(&dir)
-        .and_then(|_| std::fs::write(&tmp, body))
-        .and_then(|_| std::fs::rename(&tmp, &target));
-
-    if let Err(e) = write {
+    if let Err(e) = crate::fs_util::write_json_atomic(&target, &state_file) {
         tracing::warn!(
             "could not write playback state to {}: {e}",
             target.display()

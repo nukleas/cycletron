@@ -63,3 +63,25 @@
     5. Behavioral parity of `web-backend.ts::songForm` across `.slow(n)`, `@N` weights without `.slow`, `!N`/`!` replicates, consecutive-section merging, and numeric non-label rejection.
     6. Strict Rust crate layering DAG (leaf crates remain zero-internal-dep, zero upward deps on `cycletron-app`, acyclic workspace graph).
   - Added `npm test` and `npm run test:arch` to `ui/package.json` and wired generated-artifact freshness (`gen:dsl`, `gen:manifest`), `packages/viz-sdk` typechecking, and `npm test` into `.github/workflows/ci.yml`.
+
+### Round 7 — Single Configuration Model, Remaining Persistence/OAuth Unification & End-to-End IPC Gate
+- **Changes**:
+  - Deleted the zero-caller legacy TOML configuration module `crates/cycletron-core/src/config.rs` (`AppConfig`, `CorpusConfig`, `AudioConfig`, `UiConfig`), unused `Error::{Config,Io,Json}` variants in `cycletron-core`, and the unused `toml` workspace dependency; promoted `UserSettings::default_tempo()` (`DEFAULT_TEMPO = 120.0`) as the single source of truth (fixing a stale-tempo bug when clearing `audio.default_tempo` back to `None`) and moved corpus directory defaults into `AppState::corpus_paths`.
+  - Migrated the remaining hand-rolled JSON stores (`packs.rs::write_enabled`, `sample_sets.rs` localized `strudel.json`, and `playback.rs::write_state_file`) to `fs_util::{read_json, write_json_atomic}`, and migrated `xai_oauth.rs::poll_device_login` from `reqwest::Client::new()` to `oauth_store::http_client()`.
+  - Added two additional anti-regression gates to `ui/scripts/arch.test.mjs`:
+    7. Bidirectional TypeScript `invoke`/`invokeSilent`/`invokeRaw` ↔ Rust `src-tauri/build.rs::COMMANDS` contract verification.
+    8. Workspace-wide ban on unbounded `reqwest::Client::new()` in Rust production code.
+
+---
+
+## Final Verification Summary
+- `cargo fmt --all --check`: PASS
+- `cargo clippy --workspace --all-targets --locked -- -D warnings`: PASS
+- `cargo test --workspace --locked`: PASS (`408` unit tests + `1` doctest passed, `0` failed)
+- `cargo run -p corpus-check --locked`: PASS (`261/261` curated + song corpus checks clean)
+- `ui`: `npm run gen:dsl && npm run gen:manifest && git diff --exit-code`: PASS
+- `ui`: `npx tsc --noEmit && npx tsc -p packages/viz-sdk/tsconfig.json --noEmit`: PASS
+- `ui`: `npm run lint` (`oxlint --deny-warnings`): PASS
+- `ui`: `npm test` (unit + 8 architecture anti-regression gates): PASS (`73/73`)
+- `ui`: `npm run build && npm run build:web`: PASS
+- `scripts/check-comments.sh chore/repo-hygiene` & CI Gate A file/CSP/devtools checks: PASS

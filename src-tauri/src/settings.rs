@@ -1,15 +1,16 @@
-//! User-editable settings overlay (Preferences modal).
+//! Authoritative user settings store (Preferences modal).
 //!
-//! Lives at `{app_data_dir}/settings.json`. The on-disk shape is a small
-//! subset of `AppConfig` — only the bits the user is meant to change at
-//! runtime — plus updater configuration. Anything not set in the file
-//! falls back to the in-code `AppConfig` defaults.
+//! Lives at `{app_data_dir}/settings.json`. Unset optional fields fall back to
+//! their in-code defaults (for example [`DEFAULT_TEMPO`]).
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::Path;
 
 const SETTINGS_FILE: &str = "settings.json";
+
+/// Default session tempo in BPM when the user has not set an override.
+pub const DEFAULT_TEMPO: f64 = 120.0;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct UserSettings {
@@ -406,17 +407,25 @@ impl UserSettings {
         key
     }
 
-    /// Apply user overrides on top of an [`AppConfig`]. Mutates in place.
-    pub fn apply_to(&self, config: &mut cycletron_core::config::AppConfig) {
-        if let Some(t) = self.audio.default_tempo {
-            config.audio.default_tempo = t;
-        }
+    /// Effective default tempo in BPM (`audio.default_tempo` or [`DEFAULT_TEMPO`]).
+    pub fn default_tempo(&self) -> f64 {
+        self.audio.default_tempo.unwrap_or(DEFAULT_TEMPO)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn default_tempo_falls_back_when_unset() {
+        let mut s = UserSettings::default();
+        assert_eq!(s.default_tempo(), DEFAULT_TEMPO);
+        s.audio.default_tempo = Some(138.0);
+        assert_eq!(s.default_tempo(), 138.0);
+        s.audio.default_tempo = None;
+        assert_eq!(s.default_tempo(), DEFAULT_TEMPO);
+    }
 
     #[test]
     fn active_profile_falls_back_to_builtin() {

@@ -1,19 +1,34 @@
 use crate::files::Recents;
 use crate::library::{self, LibrarySettings};
-use crate::settings::UserSettings;
+use crate::settings::{DEFAULT_TEMPO, UserSettings};
 use cycletron_agent::{ClaudeClient, CodexClient, LlmProvider, OpenAiClient};
-use cycletron_core::config::AppConfig;
 use cycletron_core::session::Session;
 use cycletron_corpus::{InMemoryCorpusIndex, Recipe};
 use parking_lot::Mutex;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+/// On-disk locations for the bulk and curated Strudel corpora.
+#[derive(Debug, Clone)]
+pub struct CorpusPaths {
+    pub bulk: PathBuf,
+    pub curated: Option<PathBuf>,
+}
+
+impl Default for CorpusPaths {
+    fn default() -> Self {
+        Self {
+            bulk: PathBuf::from("../strudel-corpus"),
+            curated: Some(PathBuf::from("corpus")),
+        }
+    }
+}
+
 /// Shared application state managed by Tauri.
 /// Audio is handled by the WASM REPL in the frontend — the backend
 /// only manages AI, corpus, and session state.
 pub struct AppState {
-    pub config: Mutex<AppConfig>,
+    pub corpus_paths: Mutex<CorpusPaths>,
     pub session: Mutex<Session>,
     pub corpus: Mutex<Option<InMemoryCorpusIndex>>,
     /// Active LLM backend. Boxed behind the [`LlmProvider`] trait so the
@@ -156,11 +171,10 @@ pub const FULL_REWRITE_GUARD_CHARS: usize = 4_000;
 
 impl AppState {
     pub fn new() -> Self {
-        let config = AppConfig::default();
-        let session = Session::new(config.audio.default_tempo);
+        let session = Session::new(DEFAULT_TEMPO);
 
         Self {
-            config: Mutex::new(config),
+            corpus_paths: Mutex::new(CorpusPaths::default()),
             session: Mutex::new(session),
             corpus: Mutex::new(None),
             agent_client: Mutex::new(None),
@@ -283,12 +297,7 @@ impl AppState {
             }
         }
 
-        {
-            let mut config = self.config.lock();
-            user.apply_to(&mut config);
-            // Session tempo follows config.audio.default_tempo.
-            self.session.lock().tempo = config.audio.default_tempo;
-        }
+        self.session.lock().tempo = user.default_tempo();
         *self.user_settings.lock() = user;
 
         // Corpus + genre recipes — the agent's knowledge base. A broken corpus
@@ -330,17 +339,13 @@ impl AppState {
     /// count for the caller to report. Recipes always reload; a corpus that
     /// fails to load keeps the previous index and returns the error.
     pub fn load_knowledge(&self) -> anyhow::Result<usize> {
-        let config = self.config.lock();
-        // The config path may be relative — anchor it against the workspace root
+        let paths = self.corpus_paths.lock();
+        // Relative corpus paths are anchored against the workspace root
         // (one level up from this crate's manifest dir) so `cargo tauri dev` works
         // regardless of the process cwd.
-        let corpus_path = resolve_corpus_path(&config.corpus.path);
-        let curated_path = config
-            .corpus
-            .curated_path
-            .as_ref()
-            .map(|p| resolve_corpus_path(p));
-        drop(config);
+        let corpus_path = resolve_corpus_path(&paths.bulk);
+        let curated_path = paths.curated.as_ref().map(|p| resolve_corpus_path(p));
+        drop(paths);
 
         // In a packaged build the compile-time `corpus/` dir isn't on the
         // user's disk. Fall back to the corpus embedded in the binary,
@@ -511,9 +516,9 @@ mod tests {
 
         let s = AppState::new();
         {
-            let mut config = s.config.lock();
-            config.corpus.path = dir.path().to_path_buf();
-            config.corpus.curated_path = None;
+            let mut paths = s.corpus_paths.lock();
+            paths.bulk = dir.path().to_path_buf();
+            paths.curated = None;
         }
         assert!(s.load_knowledge().is_ok());
         assert!(s.corpus.lock().is_some());

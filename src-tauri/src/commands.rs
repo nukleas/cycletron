@@ -876,12 +876,6 @@ pub fn set_user_settings(
         ));
     }
 
-    // Apply to the in-memory config so the rest of the app sees the change.
-    {
-        let mut config = state.config.lock();
-        settings.apply_to(&mut config);
-    }
-
     // Persist to disk and swap in the new settings before rebuilding, so the
     // rebuild reads the just-selected provider profile.
     {

@@ -20,7 +20,7 @@ Cycletron is an AI-native live-coding music application built as a Tauri v2 desk
 
 ```text
 Level 0 (Leaf Domain Crates — zero internal crate deps):
-  ├── cycletron-core      (shared types, frontmatter/tempo/slug text utils, session, config)
+  ├── cycletron-core      (shared types, frontmatter/tempo/slug text utils, session)
   ├── cycletron-doc       (span-preserving $: track, pickRestart section, and const-binding edits)
   ├── cycletron-midi      (MIDI inspection, cleanup, and strudel conversion via midi-to-strudel)
   └── cycletron-analysis  (pattern eval, digest, silence lint, mix/form critique, FFT spectrum)

@@ -129,18 +129,13 @@ pub(crate) fn ensured_packs_root(state: &State<'_, AppState>) -> PathBuf {
 }
 
 pub(crate) fn read_enabled(packs: &Path) -> EnabledFile {
-    let path = packs.join(ENABLED_FILE);
-    let Ok(s) = fs::read_to_string(&path) else {
-        return EnabledFile::default();
-    };
-    serde_json::from_str(&s).unwrap_or_default()
+    crate::fs_util::read_json(&packs.join(ENABLED_FILE)).unwrap_or_default()
 }
 
 fn write_enabled(packs: &Path, enabled: &EnabledFile) -> Result<(), String> {
-    fs::create_dir_all(packs).map_err(|e| format!("create {}: {e}", packs.display()))?;
     let path = packs.join(ENABLED_FILE);
-    let s = serde_json::to_string_pretty(enabled).map_err(|e| e.to_string())?;
-    fs::write(&path, s + "\n").map_err(|e| format!("write {}: {e}", path.display()))
+    crate::fs_util::write_json_atomic(&path, enabled)
+        .map_err(|e| format!("write {}: {e}", path.display()))
 }
 
 pub(crate) fn is_valid_pack_id(id: &str) -> bool {

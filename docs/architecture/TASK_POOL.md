@@ -20,6 +20,10 @@
 - [x] **R6: Machine-Enforceable Architecture Gates & CI (`ui/scripts/arch.test.mjs`, `.github/workflows/ci.yml`)**
   - Add automated tests for: zero TS runtime import cycles, `.oxlintrc.json` HTML-sink allowlist hygiene, Rust↔TS sound catalog parity, Rust↔TS LLM provider preset parity, `web-backend.ts::songForm` parity, generated DSL/manifest freshness, and Rust crate DAG layering.
   - Wire `npm test` and `packages/viz-sdk` typechecking into `.github/workflows/ci.yml`.
+- [x] **R7: Single Configuration Model (`UserSettings`), Remaining Persistence/OAuth Unification & End-to-End IPC Gate**
+  - Delete legacy `crates/cycletron-core/src/config.rs` (`AppConfig`), unused `Error::{Config,Io,Json}` variants, and unused `toml` workspace dependency; resolve `default_tempo()` directly from `UserSettings` and store corpus paths in `AppState::corpus_paths`.
+  - Migrate remaining JSON/manifest writers (`packs.rs`, `sample_sets.rs`, `playback.rs`) to `fs_util::write_json_atomic` and `xai_oauth.rs::poll_device_login` to `oauth_store::http_client()`.
+  - Add end-to-end TS ↔ Rust IPC command contract and `reqwest::Client::new()` ban tests to `ui/scripts/arch.test.mjs`.
 
 ---
 

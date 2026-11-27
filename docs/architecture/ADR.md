@@ -29,3 +29,8 @@
 - **Context**: Built-in sound tables (`sounds.rs` vs `sample-tables.ts`), LLM provider presets (`settings.rs` vs `providers.ts`), and `songForm` (`form.rs` vs `web-backend.ts`) must work identically in pure Rust CLI/backend builds and browser-only web builds. Introducing cross-language build-time codegen would complicate both `cargo check` and standalone `vite` builds.
 - **Decision**: Keep each side idiomatic and zero-build-step, and enforce 100% parity through automated contract tests run in CI (`ui/scripts/arch.test.mjs` + `npm test` in `.github/workflows/ci.yml`).
 - **Consequences**: Preserves fast independent Rust and UI builds while making cross-language drift impossible to merge.
+
+## ADR-007: Single Runtime Configuration Model via `UserSettings`
+- **Context**: `crates/cycletron-core/src/config.rs` (`AppConfig`, `CorpusConfig`, `AudioConfig`, `UiConfig`) implemented an early TOML config loader/saver with zero callers, while `AppState` held both `Mutex<AppConfig>` and `Mutex<UserSettings>` and synced `default_tempo` across them via `UserSettings::apply_to` (leaving `config.audio.default_tempo` stale when an override was cleared back to `None`).
+- **Decision**: Delete `crates/cycletron-core/src/config.rs` (and the unused `toml` workspace dependency), compute `UserSettings::default_tempo()` directly from `UserSettings`, and hold corpus paths directly in `AppState::corpus_paths`.
+- **Consequences**: Eliminates dual-state synchronization bugs, shrinks `cycletron-core`'s dependency tree, and establishes `UserSettings` (`settings.json`) as the sole runtime configuration model.

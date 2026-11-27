@@ -861,10 +861,7 @@ async fn download_source(
     // Everything reachable is on disk — write the localized manifest last,
     // atomically. `_base` was already stripped above; relative paths now
     // resolve against this manifest's own directory.
-    let json = serde_json::to_string_pretty(&manifest).map_err(|e| e.to_string())?;
-    let tmp = dir.join(format!("{LOCAL_MANIFEST}.tmp"));
-    std::fs::write(&tmp, json).map_err(|e| format!("write {}: {e}", tmp.display()))?;
-    std::fs::rename(&tmp, dir.join(LOCAL_MANIFEST))
+    crate::fs_util::write_json_atomic(&dir.join(LOCAL_MANIFEST), &manifest)
         .map_err(|e| format!("finalize manifest '{source_url}': {e}"))?;
     Ok(())
 }
