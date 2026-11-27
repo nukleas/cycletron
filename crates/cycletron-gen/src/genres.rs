@@ -186,8 +186,8 @@ pub fn extras() -> Vec<GenreSpec> {
             &[0, 3, 4, 3],
             3,
             "~1~1",
-            "sawtooth",
-            ".release(0.12).lpf(2100).gain(0.4).room(0.25)",
+            "pulse",
+            ".width(0.35).release(0.12).lpf(500).lpenv(4).lpdecay(0.14).lpsustain(0).gain(0.2).room(0.25)",
         );
         s.melody = walk(
             7,
@@ -216,14 +216,14 @@ pub fn extras() -> Vec<GenreSpec> {
             Acid303,
             2,
             "sawtooth",
-            ".lpf(1100).resonance(18).gain(0.48)",
+            ".lpf(sine.range(350, 2600).slow(8)).resonance(18).lpenv(3).lpdecay(0.15).lpsustain(0).gain(0.62)",
         );
         s.harmony = sevenths(
             &[0, 5],
             3,
             "~~1~",
-            "sawtooth",
-            ".release(0.15).lpf(1600).gain(0.32).room(0.3)",
+            "gm_rock_organ",
+            ".release(0.15).lpf(2600).gain(0.32).room(0.3)",
         );
         s.kit = Some("RolandTR909");
         v.push(s);
@@ -251,8 +251,8 @@ pub fn extras() -> Vec<GenreSpec> {
             &[0, 3, 4, 3],
             3,
             "~1~~",
-            "gm_epiano1",
-            ".release(0.3).gain(0.4).room(0.35)",
+            "gm_string_ensemble_1",
+            ".attack(0.3).release(1.2).lpf(2400).gain(0.3).room(0.4)",
         );
         s.melody = walk(7, 4, 12, 4, 4, "wt_bell", ".delay(0.3).room(0.4).gain(0.3)");
         s.kit = Some("RolandTR909");
@@ -279,8 +279,8 @@ pub fn extras() -> Vec<GenreSpec> {
             &[0, 1],
             3,
             "~~~1",
-            "sawtooth",
-            ".release(0.16).lpf(1300).gain(0.28).room(0.2)",
+            "triangle",
+            ".release(0.08).delay(0.5).delaytime(0.375).delayfeedback(0.55).gain(0.4).room(0.15)",
         );
         s.kit = Some("RolandTR909");
         v.push(s);
@@ -307,7 +307,7 @@ pub fn extras() -> Vec<GenreSpec> {
             3,
             "~1~~",
             "sawtooth",
-            ".release(0.5).lpf(900).gain(0.34).room(0.8).delay(0.45)",
+            ".release(0.5).lpf(sine.range(700, 1500).slow(16)).gain(0.34).room(0.8).delay(0.5).delaytime(0.375).delayfeedback(0.65)",
         );
         s.kit = Some("RolandTR909");
         v.push(s);
@@ -328,14 +328,14 @@ pub fn extras() -> Vec<GenreSpec> {
             Rolling16th,
             2,
             "sawtooth",
-            ".lpf(950).resonance(9).gain(0.5)",
+            ".lpf(950).resonance(9).dist(0.2).gain(0.5)",
         );
         s.harmony = sevenths(
             &[0, 1],
             3,
             "~~1~",
-            "sawtooth",
-            ".release(0.14).lpf(1500).gain(0.3).room(0.2)",
+            "supersaw",
+            ".release(0.12).lpf(2600).dist(0.2).gain(0.44).room(0.2)",
         );
         s.kit = Some("RolandTR909");
         v.push(s);
@@ -355,14 +355,14 @@ pub fn extras() -> Vec<GenreSpec> {
             Acid303,
             2,
             "sawtooth",
-            ".lpf(1200).resonance(20).gain(0.48)",
+            ".lpf(sine.range(300, 2200).slow(16)).resonance(20).lpenv(4).lpdecay(0.12).lpsustain(0).gain(0.62)",
         );
         s.harmony = sevenths(
             &[0, 1],
             3,
             "~~1~",
-            "sawtooth",
-            ".release(0.15).lpf(1400).gain(0.28).room(0.2)",
+            "square",
+            ".release(0.1).hpf(500).lpf(1800).gain(0.28).room(0.2)",
         );
         s.kit = Some("RolandTR909");
         v.push(s);
@@ -419,14 +419,14 @@ pub fn extras() -> Vec<GenreSpec> {
             Rolling16th,
             2,
             "sawtooth",
-            ".lpf(650).resonance(10).gain(0.52)",
+            ".lpf(sine.range(300, 1200).fast(2)).resonance(10).gain(0.52)",
         );
         s.harmony = sevenths(
             &[0, 1],
             3,
             "~~~1",
-            "sawtooth",
-            ".release(0.12).lpf(1800).gain(0.26).room(0.3)",
+            "fm",
+            ".fmi(2).fmh(1).release(0.1).lpf(2400).gain(0.3).room(0.3)",
         );
         s.melody = walk(
             7,
@@ -525,14 +525,14 @@ pub fn extras() -> Vec<GenreSpec> {
             OctaveBounce,
             1,
             "supersquare",
-            ".lpf(900).resonance(12).gain(0.5)",
+            ".lpf(sine.range(300, 1600).fast(4)).resonance(12).gain(0.5)",
         );
         s.harmony = sevenths(
             &[0, 5],
             3,
             "~1",
-            "sawtooth",
-            ".release(0.14).lpf(1500).gain(0.3).room(0.25)",
+            "gm_brass_section",
+            ".release(0.1).lpf(3000).gain(0.34).room(0.25)",
         );
         s.fill = true;
         v.push(s);
@@ -555,14 +555,14 @@ pub fn extras() -> Vec<GenreSpec> {
             SubWobble,
             1,
             "supersaw",
-            ".lpf(400).resonance(14).gain(0.55)",
+            ".lpf(sine.range(200, 1800).fast(4)).resonance(14).gain(0.55)",
         );
         s.harmony = sevenths(
             &[0, 5],
             3,
             "~~1~",
-            "sawtooth",
-            ".release(0.3).lpf(1100).gain(0.3).room(0.5)",
+            "gm_synth_strings_1",
+            ".attack(0.3).release(1.2).lpf(900).gain(0.3).room(0.5)",
         );
         v.push(s);
     }
@@ -614,8 +614,8 @@ pub fn extras() -> Vec<GenreSpec> {
             &[0, 1],
             3,
             "~~1~",
-            "sawtooth",
-            ".release(0.2).lpf(1300).gain(0.3).room(0.3)",
+            "supersquare",
+            ".release(0.2).lpf(2400).gain(0.3).room(0.3)",
         );
         s.kit = Some("RolandTR808");
         v.push(s);
@@ -638,14 +638,14 @@ pub fn extras() -> Vec<GenreSpec> {
             OctaveBounce,
             2,
             "sawtooth",
-            ".lpf(900).resonance(8).gain(0.5)",
+            ".lpf(900).resonance(8).dist(0.2).gain(0.5)",
         );
         s.harmony = sevenths(
             &[0, 6],
             3,
             "1~~1",
-            "sawtooth",
-            ".release(0.15).lpf(2000).gain(0.36).room(0.3)",
+            "gm_overdriven_guitar",
+            ".release(0.15).gain(0.3).room(0.3)",
         );
         s.fill = true;
         v.push(s);
@@ -665,14 +665,14 @@ pub fn extras() -> Vec<GenreSpec> {
             ReeseSparse,
             1,
             "supersaw",
-            ".lpf(600).resonance(10).gain(0.5)",
+            ".lpf(sine.range(300, 900).slow(4)).resonance(10).gain(0.5)",
         );
         s.harmony = sevenths(
             &[0, 5, 6, 5],
             3,
             "~1~1",
-            "sawtooth",
-            ".release(0.14).lpf(1700).gain(0.32).room(0.3)",
+            "square",
+            ".release(0.12).lpf(2200).gain(0.19).room(0.3)",
         );
         s.fill = true;
         v.push(s);
@@ -764,8 +764,8 @@ pub fn extras() -> Vec<GenreSpec> {
             &[0, 5],
             3,
             "~1",
-            "sawtooth",
-            ".release(0.15).lpf(1600).gain(0.3).room(0.3)",
+            "gm_drawbar_organ",
+            ".release(0.15).lpf(3000).gain(0.34).room(0.3)",
         );
         v.push(s);
     }
@@ -816,8 +816,8 @@ pub fn extras() -> Vec<GenreSpec> {
             &[0, 1],
             3,
             "1~~1",
-            "sawtooth",
-            ".release(0.12).lpf(1400).gain(0.3).room(0.25)",
+            "pulse",
+            ".width(0.25).release(0.1).hpf(300).lpf(2600).gain(0.3).room(0.25)",
         );
         v.push(s);
     }
@@ -845,8 +845,8 @@ pub fn extras() -> Vec<GenreSpec> {
             &[0, 1],
             3,
             "~~1~",
-            "sawtooth",
-            ".release(0.1).lpf(1800).gain(0.3)",
+            "supersaw",
+            ".release(0.08).lpf(1800).dist(0.45).gain(0.43)",
         );
         s.kit = Some("RolandTR909");
         v.push(s);
@@ -908,8 +908,8 @@ pub fn extras() -> Vec<GenreSpec> {
             &[0, 1],
             3,
             "~~1~",
-            "sawtooth",
-            ".release(0.1).lpf(1600).gain(0.28)",
+            "fm",
+            ".fmi(6).fmh(2.3).release(0.1).lpf(3000).crush(6).gain(0.23)",
         );
         s.fill = true;
         v.push(s);
@@ -965,8 +965,8 @@ pub fn extras() -> Vec<GenreSpec> {
             &[0, 5, 6, 5],
             3,
             "~1~1",
-            "sawtooth",
-            ".release(0.16).lpf(1900).gain(0.34).room(0.3)",
+            "superpwm",
+            ".release(0.14).lpf(2800).gain(0.21).room(0.3)",
         );
         v.push(s);
     }
@@ -1174,8 +1174,8 @@ pub fn extras() -> Vec<GenreSpec> {
             &[0, 1],
             3,
             "~1~~",
-            "sawtooth",
-            ".release(0.2).lpf(1200).gain(0.3).room(0.35)",
+            "gm_string_ensemble_1",
+            ".attack(0.1).release(0.6).lpf(1400).crush(9).gain(0.28).room(0.35)",
         );
         s.melody = walk(
             7,
@@ -1284,7 +1284,7 @@ pub fn extras() -> Vec<GenreSpec> {
             3,
             "1~1~",
             "sawtooth",
-            ".release(0.18).lpf(1200).gain(0.38).room(0.3)",
+            ".release(0.18).lpf(sine.range(400, 2600).slow(8)).gain(0.38).room(0.3)",
         );
         s.kit = Some("RolandTR909");
         v.push(s);
@@ -1307,14 +1307,14 @@ pub fn extras() -> Vec<GenreSpec> {
             Rolling16th,
             2,
             "sawtooth",
-            ".lpf(800).resonance(10).gain(0.5)",
+            ".lpf(sine.range(500, 1000).slow(8)).resonance(10).gain(0.5)",
         );
         s.harmony = sevenths(
             &[0, 5],
             3,
             "~1~1",
-            "sawtooth",
-            ".release(0.12).lpf(1600).gain(0.32)",
+            "gm_synth_brass_1",
+            ".release(0.12).lpf(2600).gain(0.3)",
         );
         v.push(s);
     }
@@ -1334,14 +1334,14 @@ pub fn extras() -> Vec<GenreSpec> {
             Rolling16th,
             2,
             "sawtooth",
-            ".lpf(850).resonance(9).gain(0.5).dist(0.15)",
+            ".lpf(sine.range(500, 1100).slow(16)).resonance(9).gain(0.5).dist(0.15)",
         );
         s.harmony = sevenths(
             &[0, 1],
             3,
             "~~1~",
-            "sawtooth",
-            ".release(0.12).lpf(1400).gain(0.28).room(0.3)",
+            "fm",
+            ".fmi(3).fmh(1.414).release(0.12).lpf(2200).dist(0.15).gain(0.27).room(0.3)",
         );
         s.kit = Some("RolandTR909");
         v.push(s);
@@ -1432,8 +1432,8 @@ pub fn extras() -> Vec<GenreSpec> {
             &[0, 1],
             3,
             "~~1~",
-            "sawtooth",
-            ".release(0.1).lpf(1700).gain(0.28)",
+            "gm_pad_warm",
+            ".attack(0.2).release(1.5).chorus(0.5).lpf(2400).gain(0.2)",
         );
         s.fill = true;
         v.push(s);
@@ -1693,8 +1693,8 @@ pub fn extras() -> Vec<GenreSpec> {
             &[0, 5, 6, 5],
             3,
             "1~1~",
-            "sawtooth",
-            ".release(0.15).lpf(1900).gain(0.34).room(0.3)",
+            "gm_electric_guitar_clean",
+            ".release(0.2).chorus(0.5).gain(0.14).room(0.3)",
         );
         s.kit = Some("LinnDrum");
         v.push(s);
@@ -1865,8 +1865,8 @@ pub fn extras() -> Vec<GenreSpec> {
             &[0, 5],
             3,
             "~~1~",
-            "sawtooth",
-            ".release(0.15).lpf(1300).gain(0.3).room(0.3)",
+            "gm_voice_oohs",
+            ".release(0.1).lpf(2400).gain(0.15).room(0.3)",
         );
         s.kit = Some("RolandTR808");
         v.push(s);
@@ -1888,8 +1888,8 @@ pub fn extras() -> Vec<GenreSpec> {
             &[0, 3, 4, 3],
             3,
             "~1~1",
-            "sawtooth",
-            ".release(0.15).lpf(1500).gain(0.32).room(0.3)",
+            "gm_clavinet",
+            ".release(0.12).gain(0.2).room(0.3)",
         );
         s.kit = Some("RolandTR808");
         v.push(s);

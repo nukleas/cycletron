@@ -755,7 +755,7 @@ fn techno() -> GenreSpec {
             style: BassStyle::Rolling16th,
             octave: 2,
             sound: "sawtooth".into(),
-            fx: ".lpf(900).resonance(8).gain(0.5)".into(),
+            fx: ".lpf(sine.range(600, 1200).slow(16)).resonance(8).gain(0.5)".into(),
         }),
         harmony: Some(HarmonySpec {
             degrees: vec![0, 1],
@@ -763,7 +763,7 @@ fn techno() -> GenreSpec {
             voicing: Voicing::Seventh,
             rhythm: vec![false, false, true, false],
             sound: "sawtooth".into(),
-            fx: ".release(0.2).lpf(1400).gain(0.3).room(0.2)".into(),
+            fx: ".release(0.2).lpf(400).lpenv(4).lpdecay(0.18).lpsustain(0).gain(0.32).room(0.2).delay(0.3)".into(),
         }),
         melody: MelodySpec::None,
         form: None,

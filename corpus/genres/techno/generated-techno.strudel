@@ -3,6 +3,6 @@ setbpm(130);
 
 stack(
   s("bd ~ ~ ~ bd ~ ~ ~ bd ~ ~ ~ bd ~ ~ ~, ~ ~ ~ ~ cp ~ ~ ~ ~ ~ ~ ~ cp ~ ~ ~, ~ hh ~ hh ~ hh ~ hh ~ hh ~ hh ~ hh ~ hh, mt ~ ~ mt ~ ~ mt ~ ~ mt ~ ~ mt ~ ~ ~").bank("RolandTR909").gain(0.88),
-  note("c2 ~ c2 ~ c2 ~ c2 ~ c2 ~ c2 c#2 c2 ~ c2 ~").s("sawtooth").lpf(900).resonance(8).gain(0.49),
-  note("<[c3, d#3, g3, a#3] [c#3, f3, g#3, c4]>").struct("~ ~ 1 ~").s("sawtooth").release(0.2).lpf(1400).gain(0.29).room(0.2)
+  note("c2 ~ c2 ~ c2 ~ c2 ~ c2 ~ c2 c#2 c2 ~ c2 ~").s("sawtooth").lpf(sine.range(600, 1200).slow(16)).resonance(8).gain(0.49),
+  note("<[c3, d#3, g3, a#3] [c#3, f3, g#3, c4]>").struct("~ ~ 1 ~").s("sawtooth").release(0.2).lpf(400).lpenv(4).lpdecay(0.18).lpsustain(0).gain(0.31).room(0.2).delay(0.3)
 )

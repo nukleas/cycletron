@@ -2,7 +2,7 @@
 setbpm(130);
 
 stack(
-  s("bd ~ ~ ~ ~ ~ ~ ~ bd ~ ~ ~ ~ ~ ~ ~, ~ ~ ~ ~ sd ~ ~ ~ ~ ~ ~ ~ sd ~ ~ ~, hh ~ hh ~ hh ~ hh ~ hh ~ hh ~ hh ~ hh ~").bank("LinnDrum").gain(0.78),
-  note("b2 ~ b3 ~ b2 ~ b3 ~").s("sawtooth").lpf(850).resonance(7).gain(0.43),
-  note("<[b3, d4, f#4, a4] [g4, b4, d5, f#5] [a4, c#5, e5, g5] [g4, b4, d5, f#5]>").struct("1 ~ 1 ~").s("sawtooth").release(0.15).lpf(1900).gain(0.29).room(0.3).pan(0.42)
+  s("bd ~ ~ ~ ~ ~ ~ ~ bd ~ ~ ~ ~ ~ ~ ~, ~ ~ ~ ~ sd ~ ~ ~ ~ ~ ~ ~ sd ~ ~ ~, hh ~ hh ~ hh ~ hh ~ hh ~ hh ~ hh ~ hh ~").bank("LinnDrum").gain(0.9),
+  note("b2 ~ b3 ~ b2 ~ b3 ~").s("sawtooth").lpf(850).resonance(7).gain(0.5),
+  note("<[b3, d4, f#4, a4] [g4, b4, d5, f#5] [a4, c#5, e5, g5] [g4, b4, d5, f#5]>").struct("1 ~ 1 ~").s("gm_electric_guitar_clean").release(0.2).chorus(0.5).gain(0.14).room(0.3).pan(0.42)
 )

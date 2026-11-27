@@ -571,6 +571,64 @@ mod tests {
         }
     }
 
+    /// The voices a spec plays: bass, chord and lead, as `sound + fx`.
+    fn voicing(s: &GenreSpec) -> [Option<(String, String)>; 3] {
+        let lead = match &s.melody {
+            MelodySpec::None => None,
+            MelodySpec::Walk { sound, fx, .. } | MelodySpec::Arpeggio { sound, fx, .. } => {
+                Some((sound.clone(), fx.clone()))
+            }
+        };
+        [
+            s.bass.as_ref().map(|b| (b.sound.clone(), b.fx.clone())),
+            s.harmony.as_ref().map(|h| (h.sound.clone(), h.fx.clone())),
+            lead,
+        ]
+    }
+
+    #[test]
+    fn every_voice_resolves_in_the_builtin_catalog() {
+        let known = cycletron_analysis::sounds::builtin_sound_set();
+        for s in spec::registry() {
+            for (sound, _) in voicing(&s).into_iter().flatten() {
+                assert!(
+                    known.contains(&sound),
+                    "{}: unknown sound '{sound}'",
+                    s.name
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn no_two_genres_share_a_voicing() {
+        let mut seen = std::collections::HashMap::new();
+        for s in spec::registry() {
+            let v = voicing(&s);
+            if let Some(other) = seen.insert(format!("{v:?}"), s.name.clone()) {
+                panic!(
+                    "{} and {other} have the same bass, chord and lead voicing",
+                    s.name
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn no_genre_draws_a_critique_warning() {
+        use cycletron_analysis::{ReviewOutcome, review_report, sounds::SoundSet};
+        for (name, piece) in all(7) {
+            let doc = piece.unwrap().to_strudel();
+            match review_report(&doc, 8, &SoundSet::builtin_only()) {
+                ReviewOutcome::Report { findings, .. } => {
+                    let warns: Vec<_> = findings.iter().filter(|f| f.severity == "warn").collect();
+                    assert!(warns.is_empty(), "{name}: {warns:?}");
+                }
+                ReviewOutcome::Invalid(e) => panic!("{name}: {e}"),
+            }
+        }
+    }
+
     #[test]
     fn fill_is_opt_in() {
         let doc = |g: &str| {

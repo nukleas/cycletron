@@ -4,6 +4,6 @@ setbpm(131);
 stack(
   s("bd ~ ~ ~ ~ ~ bd ~ ~ ~ bd ~ ~ ~ ~ ~, ~ ~ ~ ~ sd ~ ~ ~ ~ ~ ~ ~ sd ~ ~ ~, hh ~ hh ~ hh ~ hh ~ hh ~ hh ~ hh ~ hh ~, ~ ~ ~ ~ ~ ~ ~ hh*3 ~ ~ ~ ~ ~ ~ ~ hh*4").bank("RolandTR808").gain(0.9).crush(8),
   note("a1 ~ ~ ~ ~ ~ ~ ~ ~ ~ a1 ~ ~ ~ ~ ~").s("sine").attack(0.01).release(0.7).gain(0.58),
-  note("<[a3, c4, e4, g4] [a#3, d4, f4, a4]>").struct("~ 1 ~ ~").s("sawtooth").release(0.2).lpf(1200).gain(0.3).room(0.35).pan(0.42),
+  note("<[a3, c4, e4, g4] [a#3, d4, f4, a4]>").struct("~ 1 ~ ~").s("gm_string_ensemble_1").attack(0.1).release(0.6).lpf(1400).crush(9).gain(0.28).room(0.35).pan(0.42),
   note("<[a5 ~ ~ ~ g5 ~ ~ ~] [a5 ~ ~ ~ g5 ~ ~ ~] [c6 ~ ~ ~ a#5 ~ ~ ~] [e5 ~ ~ ~ a5 ~ ~ ~]>").s("wt_bell").room(0.4).delay(0.3).gain(0.28).pan(0.62)
 )

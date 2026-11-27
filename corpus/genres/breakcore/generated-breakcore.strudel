@@ -4,5 +4,5 @@ setbpm(200);
 stack(
   s("bd ~ bd ~ ~ ~ ~ ~ bd ~ bd ~ ~ ~ ~ ~, ~ ~ ~ ~ sd ~ ~ sd ~ ~ ~ ~ sd ~ sd ~, hh*16").gain(0.95).every(4, x => x.fast(2)),
   note("d1 ~ ~ c2 ~ ~ d2 ~").s("supersaw").lpf(650).resonance(12).gain(0.5),
-  note("<[d3, f3, a3, c4] [d#3, g3, a#3, d4]>").struct("~ ~ 1 ~").s("sawtooth").release(0.1).lpf(1600).gain(0.28).pan(0.42)
+  note("<[d3, f3, a3, c4] [d#3, g3, a#3, d4]>").struct("~ ~ 1 ~").s("fm").fmi(6).fmh(2.3).release(0.1).lpf(3000).crush(6).gain(0.23).pan(0.42)
 )

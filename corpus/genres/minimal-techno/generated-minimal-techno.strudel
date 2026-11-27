@@ -4,5 +4,5 @@ setbpm(128);
 stack(
   s("bd ~ ~ ~ bd ~ ~ ~ bd ~ ~ ~ bd ~ ~ ~, ~ hh ~ hh ~ hh ~ hh ~ hh ~ hh ~ hh ~ hh").bank("RolandTR909").gain(0.9),
   note("c2 ~ c2 ~ c2 ~ c2 ~ c2 ~ c2 c#2 c2 ~ c2 ~").s("sawtooth").lpf(sine.range(450, 950).slow(8)).resonance(8).gain(0.5),
-  note("<[c3, d#3, g3, a#3] [c#3, f3, g#3, c4]>").struct("~ ~ ~ 1").s("sawtooth").release(0.16).lpf(1300).gain(0.28).room(0.2).pan(0.42)
+  note("<[c3, d#3, g3, a#3] [c#3, f3, g#3, c4]>").struct("~ ~ ~ 1").s("triangle").release(0.08).delay(0.5).delaytime(0.375).delayfeedback(0.55).gain(0.4).room(0.15).pan(0.42)
 )

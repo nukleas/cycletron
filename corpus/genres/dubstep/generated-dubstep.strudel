@@ -3,6 +3,6 @@ setbpm(140);
 
 stack(
   s("bd ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~, ~ ~ ~ ~ ~ ~ ~ ~ sd ~ ~ ~ ~ ~ ~ ~, hh ~ hh ~ hh ~ hh ~ hh ~ hh ~ hh ~ hh ~").gain(0.81),
-  note("e1 ~ ~ ~ e1 ~ ~ ~").s("supersaw").lpf(400).resonance(14).gain(0.47),
-  note("<[e3, g3, b3, d4] [c4, e4, g4, b4]>").struct("~ ~ 1 ~").s("sawtooth").release(0.3).lpf(1100).gain(0.26).room(0.5).pan(0.42)
+  note("e1 ~ ~ ~ e1 ~ ~ ~").s("supersaw").lpf(sine.range(200, 1800).fast(4)).resonance(14).gain(0.47),
+  note("<[e3, g3, b3, d4] [c4, e4, g4, b4]>").struct("~ ~ 1 ~").s("gm_synth_strings_1").attack(0.3).release(1.2).lpf(900).gain(0.26).room(0.5).pan(0.42)
 )
