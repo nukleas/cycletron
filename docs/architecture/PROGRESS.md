@@ -51,3 +51,15 @@
 - **Changes**:
   - Replaced raw HTML sinks (`innerHTML`, `insertAdjacentHTML`) with standard DOM APIs (`replaceChildren`, `createElement`, `createElementNS`, `new Option`) across `app.ts`, `boot.ts`, `file-menu-button.ts`, `ai-tool-row.ts`, `logs-modal.ts`, `preferences.ts`, `midi-lab.ts`, and `history-modal.ts`.
   - Removed 9 files (`html.ts` + the 8 migrated modules, >4,100 LOC) from `.oxlintrc.json`'s HTML-sink exemption list (24 → 15 files).
+
+### Round 6 — Machine-Enforceable Architecture Gates, Cross-Language Parity & CI
+- **Changes**:
+  - Fixed a live cross-language drift bug in `ui/src/web-backend.ts::songForm` where `@N`-weighted `pickRestart` selectors without `.slow(n)` returned `null` instead of defaulting `slow = 1` like Rust's `cycletron_analysis::form::pickrestart_sections`.
+  - Added `ui/scripts/arch.test.mjs` enforcing:
+    1. Zero runtime circular dependencies across `ui/**/*.ts` (Tarjan SCC).
+    2. `.oxlintrc.json` HTML-sink allowlist hygiene (every listed file exists and actually uses an HTML sink) and `window.__TAURI__` isolation to `src/tauri.ts`.
+    3. Exact 1-to-1 parity between Rust `crates/cycletron-analysis/src/sounds.rs` and TypeScript `ui/sample-tables.ts` across all drum, percussion, instrument, VCSL, and drum-machine catalogs.
+    4. Exact 1-to-1 parity between Rust `src-tauri/src/settings.rs::builtin_profile` and TypeScript `ui/src/providers.ts::PROVIDER_PRESETS`.
+    5. Behavioral parity of `web-backend.ts::songForm` across `.slow(n)`, `@N` weights without `.slow`, `!N`/`!` replicates, consecutive-section merging, and numeric non-label rejection.
+    6. Strict Rust crate layering DAG (leaf crates remain zero-internal-dep, zero upward deps on `cycletron-app`, acyclic workspace graph).
+  - Added `npm test` and `npm run test:arch` to `ui/package.json` and wired generated-artifact freshness (`gen:dsl`, `gen:manifest`), `packages/viz-sdk` typechecking, and `npm test` into `.github/workflows/ci.yml`.

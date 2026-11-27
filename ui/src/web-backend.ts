@@ -16,7 +16,7 @@ import type {FileDoc, Frontmatter, VizPackSource} from './types/tauri-commands.j
 /** The virtual root the app sees; paths under it map to `<base>library/`. */
 export const WEB_LIBRARY_ROOT = '/Library';
 
-const BASE = `${import.meta.env.BASE_URL}library/`;
+const BASE = `${import.meta.env?.BASE_URL ?? '/'}library/`;
 
 interface Index {
     files: string[];
@@ -138,17 +138,20 @@ export function songForm(code: string): LabeledSection[] | null {
     }
     if (labels.length < 2) return null;
 
-    // Section length: `.slow(n)` between the selector's `>` and `.pickRestart(`.
+    // Section length: `.slow(n)` between the selector's `>` and `.pickRestart(`,
+    // defaulting to 1 cycle per slot when omitted (matching Rust `form.rs`).
     const close = before.lastIndexOf('>');
     const tail = before.slice(close);
     const s = tail.indexOf('.slow(');
-    if (s < 0) return null;
-    const rest = tail.slice(s + '.slow('.length);
-    const end = rest.indexOf(')');
-    if (end < 0) return null;
-    const n = Number(rest.slice(0, end).trim());
-    if (!Number.isFinite(n) || n < 1) return null;
-    const slow = Math.round(n);
+    let slow = 1;
+    if (s >= 0) {
+        const rest = tail.slice(s + '.slow('.length);
+        const end = rest.indexOf(')');
+        if (end >= 0) {
+            const n = Number(rest.slice(0, end).trim());
+            if (Number.isFinite(n) && n >= 1) slow = Math.round(n);
+        }
+    }
 
     // Merge consecutive repeats: <a a b> = a × 2n, b × n.
     const sections: LabeledSection[] = [];

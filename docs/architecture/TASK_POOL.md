@@ -17,7 +17,7 @@
   - Route all 6 direct `window.__TAURI__` callers through `ui/src/tauri.ts` (`invoke`, `invokeSilent`, `listen`, `emit`), delete deprecated `ExportWavResult`, and enforce `__TAURI__` ban via `oxlint`.
 - [x] **R5: UI HTML Sink Reduction (`ui/`)**
   - Migrate DOM-clearing and simple element builders off `innerHTML` (`boot.ts`, `file-menu-button.ts`, `ai-tool-row.ts`, `logs-modal.ts`, `preferences.ts`, `midi-lab.ts`, `history-modal.ts`, plus stale `html.ts` entry) and tighten `.oxlintrc.json`.
-- [ ] **R6: Machine-Enforceable Architecture Gates & CI (`ui/scripts/arch.test.mjs`, `.github/workflows/ci.yml`)**
+- [x] **R6: Machine-Enforceable Architecture Gates & CI (`ui/scripts/arch.test.mjs`, `.github/workflows/ci.yml`)**
   - Add automated tests for: zero TS runtime import cycles, `.oxlintrc.json` HTML-sink allowlist hygiene, Rust↔TS sound catalog parity, Rust↔TS LLM provider preset parity, `web-backend.ts::songForm` parity, generated DSL/manifest freshness, and Rust crate DAG layering.
   - Wire `npm test` and `packages/viz-sdk` typechecking into `.github/workflows/ci.yml`.
 

@@ -37,12 +37,16 @@ jobs:
           cache-dependency-path: ui/package-lock.json
       - name: Install deps
         run: npm ci
-      - name: Typecheck
+      - name: Verify generated DSL surface and sample manifest
+        run: npm run gen:dsl && npm run gen:manifest && git diff --exit-code -- src/generated public/cycletron.strudel.json
+      - name: Typecheck app and viz-sdk
         # The real WASM types are committed under ui/pkg (built from the pinned
         # strudel-rs release), so tsc checks against the actual engine surface.
-        run: npx tsc --noEmit
+        run: npx tsc --noEmit && npx tsc -p packages/viz-sdk/tsconfig.json --noEmit
       - name: Lint
         run: npm run lint
+      - name: Unit and architecture tests
+        run: npm test
 
   rust:
     name: Rust test + corpus-check
