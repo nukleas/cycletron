@@ -27,19 +27,11 @@ fn snapshot_path(dir: &Path) -> PathBuf {
 }
 
 fn write_snapshot(dir: &Path, snap: &SessionSnapshot) -> std::io::Result<()> {
-    std::fs::create_dir_all(dir)?;
-    let target = snapshot_path(dir);
-    let tmp = dir.join(".session.json.tmp");
-    let body = serde_json::to_string_pretty(snap)
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
-    std::fs::write(&tmp, body)?;
-    std::fs::rename(&tmp, &target)
+    crate::fs_util::write_json_atomic(&snapshot_path(dir), snap)
 }
 
 fn read_snapshot(dir: &Path) -> Option<SessionSnapshot> {
-    let f = snapshot_path(dir);
-    let body = std::fs::read_to_string(&f).ok()?;
-    serde_json::from_str(&body).ok()
+    crate::fs_util::read_json(&snapshot_path(dir))
 }
 
 /// Persist a snapshot of the current session. Throttled — callers can

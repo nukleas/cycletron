@@ -30,7 +30,7 @@ pub struct DesktopTheme {
 }
 
 fn colors_path() -> Option<PathBuf> {
-    let home = PathBuf::from(std::env::var_os("HOME")?);
+    let home = crate::fs_util::home_dir()?;
     // Omarchy 4 publishes the live palette under ~/.local/state. Earlier
     // releases kept the same file under ~/.config, and either path is a
     // `key = "#rrggbb"` table, so we accept both.

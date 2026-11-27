@@ -7,7 +7,6 @@
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use std::fs;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 
 /// Parsed contents of a pattern file.
@@ -59,25 +58,9 @@ pub fn write_file(path: &Path, code: &str, bpm: Option<f64>) -> std::io::Result<
     write_text(path, &format!("---\n{header}\n---\n{code}"))
 }
 
-/// Write `text` as is. Atomic-ish: write to a sibling temp, then rename.
+/// Write `text` as is. Atomic: write to a sibling temp, fsync, then rename.
 pub fn write_text(path: &Path, text: &str) -> std::io::Result<()> {
-    let tmp = tmp_path(path);
-    {
-        let mut f = fs::File::create(&tmp)?;
-        f.write_all(text.as_bytes())?;
-        f.sync_all()?;
-    }
-    fs::rename(&tmp, path)
-}
-
-fn tmp_path(path: &Path) -> PathBuf {
-    let mut p = path.to_path_buf();
-    let name = path
-        .file_name()
-        .map(|s| s.to_string_lossy().to_string())
-        .unwrap_or_default();
-    p.set_file_name(format!(".{name}.tmp"));
-    p
+    crate::fs_util::write_atomic(path, text.as_bytes())
 }
 
 fn new_header(bpm: Option<f64>) -> String {
@@ -162,21 +145,11 @@ impl Recents {
     }
 
     pub fn load(dir: &Path) -> Self {
-        let file = dir.join("recents.json");
-        if let Ok(s) = fs::read_to_string(&file)
-            && let Ok(r) = serde_json::from_str::<Self>(&s)
-        {
-            return r;
-        }
-        Self::new()
+        crate::fs_util::read_json(&dir.join("recents.json")).unwrap_or_else(Self::new)
     }
 
     pub fn save(&self, dir: &Path) -> std::io::Result<()> {
-        fs::create_dir_all(dir)?;
-        let file = dir.join("recents.json");
-        let s = serde_json::to_string_pretty(self)
-            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
-        fs::write(file, s)
+        crate::fs_util::write_json_atomic(&dir.join("recents.json"), self)
     }
 
     /// Drop entries whose path no longer exists on disk.

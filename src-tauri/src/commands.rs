@@ -116,18 +116,6 @@ impl Drop for RunGuard<'_> {
     }
 }
 
-/// Validate a pattern without playing (backend validation via strudel-dsl).
-#[tauri::command]
-pub fn validate_pattern(code: String) -> Result<String, String> {
-    if code.trim().is_empty() {
-        return Ok("empty".to_string());
-    }
-    match strudel::validate_code(&code) {
-        Ok(_) => Ok("valid".to_string()),
-        Err(e) => Ok(format!("invalid: {e}")),
-    }
-}
-
 /// Inspect a pattern: evaluate it and return a structured digest of what it
 /// actually emits (events per cycle, sounds, pitch range, loop length, silent
 /// cycles). Lets the editor "see" a pattern, mirroring the agent's tool.
@@ -163,51 +151,12 @@ pub fn detect_pattern_length(
     strudel::detect_pattern_length(&code, max_cycles.unwrap_or(1024))
 }
 
-/// Critique a pattern: heuristic musical lint (clipping, silent cycles, mono
-/// image, semitone clashes, missing low end, static pitch). Not correctness —
-/// that's validate_pattern — but whether it's likely to sound good.
-#[tauri::command]
-pub fn critique_pattern(code: String, cycles: Option<usize>) -> Result<strudel::Critique, String> {
-    strudel::Evaluated::new(&code, cycles.unwrap_or(16).max(4)).map(|ev| strudel::critique(&ev))
-}
-
-/// Critique a pattern's FORM: section-length grid, energy contrast/build,
-/// robotic 1-bar loops under long sections, and (with pickRestart labels)
-/// name-vs-density sanity. Reuses the `Critique` shape as `critique_pattern`.
-#[tauri::command]
-pub fn critique_form(code: String, cycles: Option<usize>) -> Result<strudel::Critique, String> {
-    strudel::Evaluated::new(&code, cycles.unwrap_or(32).clamp(8, 64))
-        .map(|ev| strudel::critique_form(&ev))
-}
-
-/// Genre recipes. With no `genre`, returns every loaded recipe (for a picker);
-/// with a `genre`, returns the matching recipe(s) by name or alias.
-#[tauri::command]
-pub fn genre_recipe(
-    genre: Option<String>,
-    state: State<'_, AppState>,
-) -> Result<Vec<cycletron_corpus::Recipe>, String> {
-    let recipes = state.recipes.lock();
-    match genre {
-        Some(q) if !q.trim().is_empty() => {
-            Ok(recipes.iter().filter(|r| r.matches(&q)).cloned().collect())
-        }
-        _ => Ok(recipes.clone()),
-    }
-}
-
 /// Reload the corpus index and genre recipes from disk. Recipes are otherwise
 /// read once at startup, so a running app never picks up recipes edited on disk
 /// until restart — this refreshes them in place. Returns the number of recipes now loaded, or why the corpus failed.
 #[tauri::command]
 pub fn reload_corpus(state: State<'_, AppState>) -> Result<usize, String> {
     state.load_knowledge().map_err(|e| format!("{e:#}"))
-}
-
-/// Get current config.
-#[tauri::command]
-pub fn get_config(state: State<'_, AppState>) -> cycletron_core::config::AppConfig {
-    state.config.lock().clone()
 }
 
 /// Clear the session — reset chat history and pattern state for a new composition.
@@ -1005,6 +954,20 @@ pub async fn xai_oauth_start_login(
     Ok(start)
 }
 
+/// Select `provider_id` as the active LLM provider after subscription OAuth
+/// sign-in, persist `settings.json`, and rebuild the agent client.
+fn activate_oauth_provider(state: &AppState, provider_id: &str) {
+    let mut us = state.user_settings.lock();
+    if us.llm.active != provider_id {
+        us.llm.active = provider_id.into();
+        if let Some(dir) = state.app_data_dir() {
+            let _ = us.save(&dir);
+        }
+    }
+    drop(us);
+    state.rebuild_agent_client();
+}
+
 /// Poll until the user approves the device code from [`xai_oauth_start_login`].
 #[tauri::command]
 pub async fn xai_oauth_poll_login(
@@ -1014,17 +977,7 @@ pub async fn xai_oauth_poll_login(
     state: State<'_, AppState>,
 ) -> Result<crate::xai_oauth::OAuthStatus, String> {
     let status = crate::xai_oauth::poll_device_login(&device_code, interval, expires_in).await?;
-    // Prefer Grok as the active provider after a successful OAuth login.
-    {
-        let mut us = state.user_settings.lock();
-        if us.llm.active != "grok" {
-            us.llm.active = "grok".into();
-            if let Some(dir) = state.app_data_dir() {
-                let _ = us.save(&dir);
-            }
-        }
-    }
-    state.rebuild_agent_client();
+    activate_oauth_provider(&state, "grok");
     Ok(status)
 }
 
@@ -1050,15 +1003,7 @@ pub fn codex_oauth_import_cli(
     state: State<'_, AppState>,
 ) -> Result<crate::codex_oauth::CodexOAuthStatus, String> {
     let status = crate::codex_oauth::import_from_codex_cli()?;
-    // Prefer Codex as active after import.
-    {
-        let mut us = state.user_settings.lock();
-        us.llm.active = "codex".into();
-        if let Some(dir) = state.app_data_dir() {
-            let _ = us.save(&dir);
-        }
-    }
-    state.rebuild_agent_client();
+    activate_oauth_provider(&state, "codex");
     Ok(status)
 }
 
@@ -1068,14 +1013,7 @@ pub async fn codex_oauth_login(
     state: State<'_, AppState>,
 ) -> Result<crate::codex_oauth::CodexOAuthStatus, String> {
     let status = crate::codex_oauth::login_with_browser().await?;
-    {
-        let mut us = state.user_settings.lock();
-        us.llm.active = "codex".into();
-        if let Some(dir) = state.app_data_dir() {
-            let _ = us.save(&dir);
-        }
-    }
-    state.rebuild_agent_client();
+    activate_oauth_provider(&state, "codex");
     Ok(status)
 }
 
@@ -1263,11 +1201,11 @@ pub async fn export_audio(
     if EXPORT_RUNNING.swap(true, Ordering::SeqCst) {
         return Err("an export is already running".into());
     }
+    let _running = RunGuard(&EXPORT_RUNNING);
     let result = tauri::async_runtime::spawn_blocking(move || {
         crate::export::export_audio(&code, &path, duration_secs, bpm, gain, fmt, stems, &samples)
     })
     .await;
-    EXPORT_RUNNING.store(false, Ordering::SeqCst);
     result.map_err(|e| format!("export task failed: {e}"))?
 }
 

@@ -18,9 +18,8 @@ pub struct LibrarySettings {
 
 impl LibrarySettings {
     pub fn load_or_default(app_data_dir: &Path) -> Self {
-        let path = app_data_dir.join(LIBRARY_SETTINGS_FILE);
-        if let Ok(s) = fs::read_to_string(&path)
-            && let Ok(parsed) = serde_json::from_str::<Self>(&s)
+        if let Some(parsed) =
+            crate::fs_util::read_json::<Self>(&app_data_dir.join(LIBRARY_SETTINGS_FILE))
             && !parsed.root.as_os_str().is_empty()
         {
             return parsed;
@@ -31,11 +30,7 @@ impl LibrarySettings {
     }
 
     pub fn save(&self, app_data_dir: &Path) -> std::io::Result<()> {
-        fs::create_dir_all(app_data_dir)?;
-        let path = app_data_dir.join(LIBRARY_SETTINGS_FILE);
-        let s = serde_json::to_string_pretty(self)
-            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
-        fs::write(path, s)
+        crate::fs_util::write_json_atomic(&app_data_dir.join(LIBRARY_SETTINGS_FILE), self)
     }
 }
 

@@ -112,8 +112,8 @@ pub fn root_warning(root: &Path) -> Option<String> {
             ));
         }
     }
-    if let Some(home) = std::env::var_os("HOME")
-        && root == Path::new(&home)
+    if let Some(home) = crate::fs_util::home_dir()
+        && root == home
     {
         return Some(
             "⚠ Your library root is your home directory — that's very broad. Point it at a \

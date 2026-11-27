@@ -225,7 +225,7 @@ use crate::oauth_store::TokenResponse;
 
 /// Start device authorization; open `verification_uri_complete` in a browser.
 pub async fn start_device_login() -> Result<DeviceStart, String> {
-    let client = reqwest::Client::new();
+    let client = oauth_store::http_client();
     let resp = client
         .post(DEVICE_CODE_URL)
         .header("Accept", "application/json")

@@ -3203,7 +3203,8 @@ mod agent_eval {
         let data_dir = std::env::var("CYCLETRON_EVAL_DATA_DIR")
             .map(PathBuf::from)
             .unwrap_or_else(|_| {
-                PathBuf::from(std::env::var("HOME").unwrap())
+                crate::fs_util::home_dir()
+                    .expect("HOME or USERPROFILE must be set")
                     .join("Library/Application Support/com.nukleas.cycletron")
             });
         let workspace = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");

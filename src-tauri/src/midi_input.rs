@@ -42,14 +42,6 @@ pub struct MidiInputEvent {
     pub timestamp: u64,
 }
 
-/// Snapshot of the MIDI input subsystem for the Preferences UI.
-#[derive(Debug, Clone, Serialize)]
-pub struct MidiInputStatus {
-    pub is_listening: bool,
-    pub connected_devices: Vec<String>,
-    pub available_devices: Vec<MidiDeviceInfo>,
-}
-
 /// Tauri-managed state holding the open `midir` connections.
 ///
 /// A `MidiInputConnection` keeps the port open and the callback alive for as
@@ -57,7 +49,6 @@ pub struct MidiInputStatus {
 pub struct MidiInputState {
     is_listening: AtomicBool,
     connections: Mutex<HashMap<String, MidiInputConnection<()>>>,
-    connected_device_names: Mutex<Vec<String>>,
 }
 
 impl MidiInputState {
@@ -65,7 +56,6 @@ impl MidiInputState {
         Self {
             is_listening: AtomicBool::new(false),
             connections: Mutex::new(HashMap::new()),
-            connected_device_names: Mutex::new(Vec::new()),
         }
     }
 }
@@ -144,7 +134,7 @@ pub async fn start_midi_input_listening(
     let _ = probe;
 
     let mut connections = state.connections.lock();
-    let mut connected_names = state.connected_device_names.lock();
+    let mut connected_names = Vec::with_capacity(ports_to_connect.len());
 
     for (idx, device_name) in ports_to_connect {
         // `connect` consumes the `MidiInput`, so each port needs a fresh one.
@@ -195,23 +185,8 @@ pub async fn stop_midi_input_listening(
 
 fn stop_midi_input_listening_internal(state: &MidiInputState) {
     state.connections.lock().clear();
-    state.connected_device_names.lock().clear();
     state.is_listening.store(false, Ordering::SeqCst);
     tracing::info!("MIDI input listening stopped");
-}
-
-/// Report whether we're listening, on which devices, and what's available.
-#[tauri::command]
-pub async fn get_midi_input_status(
-    state: tauri::State<'_, MidiInputState>,
-) -> Result<MidiInputStatus, String> {
-    let connected_devices = state.connected_device_names.lock().clone();
-    let available_devices = list_midi_input_devices().await?;
-    Ok(MidiInputStatus {
-        is_listening: state.is_listening.load(Ordering::SeqCst),
-        connected_devices,
-        available_devices,
-    })
 }
 
 /// Decode a raw MIDI status+data byte slice into a [`MidiInputEvent`].

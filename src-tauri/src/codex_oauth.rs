@@ -356,7 +356,7 @@ pub async fn login_with_browser() -> Result<CodexOAuthStatus, String> {
     };
 
     // Exchange code for tokens.
-    let client = reqwest::Client::new();
+    let client = oauth_store::http_client();
     let resp = client
         .post(TOKEN_URL)
         .header("Accept", "application/json")
@@ -467,35 +467,12 @@ fn base64_url_encode(bytes: &[u8]) -> String {
 }
 
 fn random_urlsafe(n_bytes: usize) -> String {
-    use std::collections::hash_map::DefaultHasher;
-    use std::hash::{Hash, Hasher};
-    // Prefer OS randomness.
-    let mut buf = vec![0u8; n_bytes];
-    if getrandom_fill(&mut buf).is_err() {
-        let mut h = DefaultHasher::new();
-        oauth_store::now_unix().hash(&mut h);
-        std::process::id().hash(&mut h);
-        let seed = h.finish();
-        for (i, b) in buf.iter_mut().enumerate() {
-            *b = ((seed.wrapping_mul(i as u64 + 1)) % 256) as u8;
-        }
+    let mut buf = Vec::with_capacity(n_bytes);
+    while buf.len() < n_bytes {
+        buf.extend_from_slice(uuid::Uuid::new_v4().as_bytes());
     }
+    buf.truncate(n_bytes);
     base64_url_encode(&buf)
-}
-
-fn getrandom_fill(buf: &mut [u8]) -> Result<(), ()> {
-    // Use /dev/urandom on unix without an extra crate.
-    #[cfg(unix)]
-    {
-        use std::io::Read;
-        let mut f = fs::File::open("/dev/urandom").map_err(|_| ())?;
-        f.read_exact(buf).map_err(|_| ())
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = buf;
-        Err(())
-    }
 }
 
 fn pkce_challenge_s256(verifier: &str) -> String {

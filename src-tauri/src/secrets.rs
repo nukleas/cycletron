@@ -15,7 +15,6 @@
 
 use parking_lot::Mutex;
 use std::collections::BTreeMap;
-use std::fs;
 use std::path::{Path, PathBuf};
 
 use keyring::Entry;
@@ -89,13 +88,10 @@ fn file_path() -> Result<PathBuf, String> {
 }
 
 fn file_load() -> BTreeMap<String, String> {
-    let Ok(path) = file_path() else {
-        return BTreeMap::new();
-    };
-    let Ok(raw) = fs::read_to_string(&path) else {
-        return BTreeMap::new();
-    };
-    serde_json::from_str(&raw).unwrap_or_default()
+    file_path()
+        .ok()
+        .and_then(|p| crate::fs_util::read_json(&p))
+        .unwrap_or_default()
 }
 
 fn file_get(provider_id: &str) -> Option<String> {
@@ -107,39 +103,13 @@ fn file_get(provider_id: &str) -> Option<String> {
 
 fn file_set(provider_id: &str, key: &str) -> Result<(), String> {
     let path = file_path()?;
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    }
     let mut map = file_load();
     if key.is_empty() {
         map.remove(provider_id);
     } else {
         map.insert(provider_id.to_string(), key.to_string());
     }
-    let raw = serde_json::to_string_pretty(&map).map_err(|e| e.to_string())?;
-    write_private(&path, raw.as_bytes())?;
-    Ok(())
-}
-
-#[cfg(unix)]
-fn write_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
-    let mut f = fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(path)
-        .map_err(|e| e.to_string())?;
-    f.write_all(bytes).map_err(|e| e.to_string())?;
-    f.sync_all().map_err(|e| e.to_string())?;
-    Ok(())
-}
-
-#[cfg(not(unix))]
-fn write_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    fs::write(path, bytes).map_err(|e| e.to_string())
+    crate::fs_util::write_json_private(&path, &map).map_err(|e| e.to_string())
 }
 
 // ── Release keychain ──────────────────────────────────────────────────────

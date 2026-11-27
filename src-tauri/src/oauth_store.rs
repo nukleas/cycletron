@@ -8,10 +8,19 @@
 use parking_lot::Mutex;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+
+/// Shared HTTP client with bounded connect/request timeouts for OAuth endpoints.
+pub fn http_client() -> reqwest::Client {
+    reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(10))
+        .timeout(Duration::from_secs(30))
+        .build()
+        .expect("failed to build OAuth HTTP client")
+}
 
 /// A per-backend on-disk token store: an app-data directory set once at startup
 /// plus a fixed file name. Holds no token state itself — it reads and writes the
@@ -47,18 +56,13 @@ impl TokenStore {
 
     /// Load and deserialize the stored tokens, or `None` if absent/unreadable.
     pub fn load<T: DeserializeOwned>(&self) -> Option<T> {
-        let raw = fs::read_to_string(self.path().ok()?).ok()?;
-        serde_json::from_str(&raw).ok()
+        crate::fs_util::read_json(&self.path().ok()?)
     }
 
     /// Persist tokens to the `0600` store, creating the parent dir as needed.
     pub fn save<T: Serialize>(&self, tokens: &T) -> Result<(), String> {
         let path = self.path()?;
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-        }
-        let raw = serde_json::to_string_pretty(tokens).map_err(|e| e.to_string())?;
-        write_private(&path, raw.as_bytes())
+        crate::fs_util::write_json_private(&path, tokens).map_err(|e| e.to_string())
     }
 
     /// Delete the stored tokens (idempotent — missing file is fine).
@@ -66,27 +70,6 @@ impl TokenStore {
         let _ = fs::remove_file(self.path()?);
         Ok(())
     }
-}
-
-#[cfg(unix)]
-fn write_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
-    let mut f = fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(path)
-        .map_err(|e| e.to_string())?;
-    f.write_all(bytes).map_err(|e| e.to_string())?;
-    f.sync_all().map_err(|e| e.to_string())?;
-    Ok(())
-}
-
-#[cfg(not(unix))]
-fn write_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    fs::write(path, bytes).map_err(|e| e.to_string())
 }
 
 /// Is an access token still usable, refreshing `skew` seconds early?
@@ -144,7 +127,7 @@ pub async fn refresh_grant(
     refresh: &str,
     label: &str,
 ) -> Result<RefreshedGrant, RefreshError> {
-    let client = reqwest::Client::new();
+    let client = http_client();
     let resp = client
         .post(token_url)
         .header("Accept", "application/json")
@@ -204,10 +187,7 @@ pub fn now_unix() -> i64 {
 
 /// The user's home directory (`$HOME` / `%USERPROFILE%`), falling back to `.`.
 pub fn home_dir() -> PathBuf {
-    std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("."))
+    crate::fs_util::home_dir().unwrap_or_else(|| PathBuf::from("."))
 }
 
 // ── JWT helpers (unverified decode) ─────────────────────────────────────────

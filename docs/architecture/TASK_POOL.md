@@ -8,7 +8,7 @@
   - Delete dead legacy types/variants (`TransportState`, `NamedSection`, `Error::{PatternValidation,Audio,Agent}`, `PatternSource::Corpus`, unused `Session` methods) and encapsulate `Session` undo stack privately.
   - Extract canonical `cycletron_analysis::validate_playable` and migrate `tools/corpus-check`.
   - Unify `reqwest::Client` construction with `connect_timeout` + TCP keepalive across all 3 `cycletron-agent` providers.
-- [ ] **R3: Tauri Backend Deduplication, Persistence Safety & IPC Cleanup (`src-tauri`)**
+- [x] **R3: Tauri Backend Deduplication, Persistence Safety & IPC Cleanup (`src-tauri`)**
   - Introduce `src-tauri/src/fs_util.rs` for atomic file writes, `0600` private writes, atomic JSON load/save, and cross-platform `home_dir()`; migrate `files.rs`, `settings.rs`, `library.rs`, `persistence.rs`, `secrets.rs`, `oauth_store.rs`, `desktop_theme.rs`, `library_index.rs`, and `agent_loop.rs`.
   - Add bounded HTTP timeouts to `oauth_store.rs`, `xai_oauth.rs`, and `codex_oauth.rs`; replace non-Unix predictable PKCE randomness in `codex_oauth.rs` with OS CSPRNG (`uuid::Uuid::new_v4`); deduplicate OAuth provider activation in `commands.rs`.
   - Remove ghost `is_dirty` permission and 7 zero-caller legacy IPC commands (`get_config`, `get_pattern_history`, `get_midi_input_status`, `validate_pattern`, `critique_pattern`, `critique_form`, `genre_recipe`), and enforce exact bidirectional command/capability equality in `command_permission_tests`.

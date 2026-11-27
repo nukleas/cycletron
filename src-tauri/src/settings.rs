@@ -7,7 +7,6 @@
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::fs;
 use std::path::Path;
 
 const SETTINGS_FILE: &str = "settings.json";
@@ -352,13 +351,7 @@ pub struct WhatsNew {
 
 impl UserSettings {
     pub fn load(app_data_dir: &Path) -> Self {
-        let path = app_data_dir.join(SETTINGS_FILE);
-        if let Ok(s) = fs::read_to_string(&path)
-            && let Ok(parsed) = serde_json::from_str::<Self>(&s)
-        {
-            return parsed;
-        }
-        Self::default()
+        crate::fs_util::read_json(&app_data_dir.join(SETTINGS_FILE)).unwrap_or_default()
     }
 
     /// Record `current` as the last version seen, and say whether to show
@@ -382,11 +375,7 @@ impl UserSettings {
     }
 
     pub fn save(&self, app_data_dir: &Path) -> std::io::Result<()> {
-        fs::create_dir_all(app_data_dir)?;
-        let path = app_data_dir.join(SETTINGS_FILE);
-        let s = serde_json::to_string_pretty(self)
-            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
-        fs::write(path, s)
+        crate::fs_util::write_json_atomic(&app_data_dir.join(SETTINGS_FILE), self)
     }
 
     /// Migrate the pre-multiprovider `anthropic` block into the new `llm` model
