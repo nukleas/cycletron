@@ -13,6 +13,7 @@ use crate::mini::Mini;
 use crate::scale::Scale;
 use crate::spec::{self, GenreSpec, HarmonySpec, MelodySpec, Voicing};
 use crate::verify::{validate_doc, verify_grid, verify_notes};
+use cycletron_analysis::sounds::MACHINE_KITS;
 
 /// One voice in the stack: a source pattern (`s(...)` / `note(...)`) plus a
 /// method-chain suffix.
@@ -291,6 +292,18 @@ fn scale_title(scale: &str) -> String {
     }
 }
 
+/// The voices of the spec's drum-machine kit, or `None` for the default kit.
+fn kit_voices(genre: &GenreSpec) -> Result<Option<&'static [&'static str]>, String> {
+    let Some(kit) = genre.kit else {
+        return Ok(None);
+    };
+    MACHINE_KITS
+        .iter()
+        .find(|(bank, _, _)| *bank == kit)
+        .map(|(_, _, voices)| Some(*voices))
+        .ok_or_else(|| format!("{}: unknown drum-machine kit '{kit}'", genre.name))
+}
+
 /// Compose a complete, verified piece from a [`GenreSpec`]. The one composer
 /// behind every genre on the map: drum archetypes lower onto an aligned grid
 /// (swung offbeats split into `.late()`-nudged parts), bass and melody are
@@ -309,11 +322,25 @@ pub fn compose_from_spec(genre: &GenreSpec, seed: u64) -> Result<Piece, String> 
     // Drums: every archetype lane lands on ONE grid. When the spec swings,
     // hits on swung columns are pulled into their own verified one-lane part
     // and delayed with .late() — the straight columns stay on the main grid.
+    let kit_voices = kit_voices(genre)?;
+    let bank = genre
+        .kit
+        .map(|k| format!(".bank(\"{k}\")"))
+        .unwrap_or_default();
     let mut grid = Grid::new(genre.steps);
     let mut swung_parts: Vec<Part> = Vec::new();
     let swing_delay = genre.swing_unit.delay(genre.swing, genre.steps);
     for archetype in &genre.drums {
         for lane in archetype.lanes() {
+            if let Some(voices) = kit_voices
+                && !voices.contains(&lane.sound)
+            {
+                return Err(format!(
+                    "{title}: kit {} has no '{}' voice (.bank() would drop the lane)",
+                    genre.kit.unwrap_or_default(),
+                    lane.sound
+                ));
+            }
             let counts = lane
                 .pat
                 .counts(genre.steps)
@@ -335,7 +362,7 @@ pub fn compose_from_spec(genre: &GenreSpec, seed: u64) -> Result<Piece, String> 
                     verify_grid(&late_grid).map_err(|e| format!("{title}: {e}"))?;
                     swung_parts.push(sound_part(
                         &late_grid.to_string(),
-                        &format!(".late({swing_delay:.4}){}", genre.drum_fx),
+                        &format!("{bank}.late({swing_delay:.4}){}", genre.drum_fx),
                     ));
                 }
             } else {
@@ -346,11 +373,16 @@ pub fn compose_from_spec(genre: &GenreSpec, seed: u64) -> Result<Piece, String> 
 
     let mut parts: Vec<Part> = Vec::new();
     if grid.has_onsets() {
-        // A fill every 4th bar so the groove breaks the loop (double-time roll),
-        // aligned with the 4-bar melodic phrase above.
+        // Genres that fill get a double-time roll every 4th bar, aligned with
+        // the 4-bar melodic phrase.
+        let fill = if genre.fill {
+            ".every(4, x => x.fast(2))"
+        } else {
+            ""
+        };
         parts.push(sound_part(
             &grid.to_string(),
-            &format!("{}.every(4, x => x.fast(2))", genre.drum_fx),
+            &format!("{bank}{}{fill}", genre.drum_fx),
         ));
     }
     parts.extend(swung_parts);
@@ -503,16 +535,11 @@ mod tests {
     }
 
     #[test]
-    fn generated_lead_develops_across_bars_and_drums_fill() {
-        // A genre with a walk melody (house) should now emit a multi-bar
-        // developing lead (`<[ ] [ ] [ ] [ ]>`) and a `.every(4, …)` drum fill —
-        // not a one-bar loop.
+    fn generated_lead_develops_across_bars() {
+        // A genre with a walk melody (house) emits a multi-bar developing lead
+        // (`<[ ] [ ] [ ] [ ]>`), not a one-bar loop.
         let s = spec::find("house").unwrap();
         let doc = compose_from_spec(&s, 1).unwrap().to_strudel();
-        assert!(
-            doc.contains(".every(4, x => x.fast(2))"),
-            "no drum fill:\n{doc}"
-        );
         // The lead line is a 4-bar slowcat of bracketed bars.
         let note_line = doc
             .lines()
@@ -523,6 +550,52 @@ mod tests {
         assert!(
             note_line.matches("] [").count() >= 2,
             "lead not 4 bars: {note_line}"
+        );
+    }
+
+    #[test]
+    fn fill_is_opt_in() {
+        let doc = |g: &str| {
+            compose_from_spec(&spec::find(g).unwrap(), 1)
+                .unwrap()
+                .to_strudel()
+        };
+        assert!(doc("drum-and-bass").contains(".every(4, x => x.fast(2))"));
+        assert!(!doc("house").contains(".every("), "house must not fill");
+        assert!(!doc("dub-techno").contains(".every("));
+    }
+
+    #[test]
+    fn kit_is_emitted_on_every_drum_part() {
+        // Swung genres split drums into several parts; each must carry the bank.
+        let mut s = spec::find("2-step-garage").unwrap();
+        s.kit = Some("RolandTR909");
+        let doc = compose_from_spec(&s, 1).unwrap().to_strudel();
+        let (mut n, mut banked) = (0, 0);
+        for l in doc.lines().filter(|l| l.trim_start().starts_with("s(\"")) {
+            n += 1;
+            banked += usize::from(l.contains(".bank(\"RolandTR909\")"));
+        }
+        assert!(
+            n >= 2 && n == banked,
+            "{banked}/{n} drum parts banked:\n{doc}"
+        );
+    }
+
+    #[test]
+    fn kit_missing_a_lane_voice_is_rejected() {
+        // LinnDrum has no open hat: .bank() would silently drop the lane.
+        let mut s = spec::find("house").unwrap();
+        s.kit = Some("LinnDrum");
+        let err = compose_from_spec(&s, 1)
+            .err()
+            .expect("kit mismatch must fail");
+        assert!(err.contains("no 'oh' voice"), "{err}");
+        s.kit = Some("NoSuchKit");
+        assert!(
+            compose_from_spec(&s, 1)
+                .err()
+                .is_some_and(|e| e.contains("unknown"))
         );
     }
 

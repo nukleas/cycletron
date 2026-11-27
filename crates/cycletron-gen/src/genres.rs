@@ -45,6 +45,8 @@ fn g(
         steps: 16,
         drums: Vec::new(),
         drum_fx: ".gain(0.9)".into(),
+        kit: None,
+        fill: false,
         bass: None,
         harmony: None,
         melody: MelodySpec::None,
@@ -196,6 +198,7 @@ pub fn extras() -> Vec<GenreSpec> {
             "wt_pluck",
             ".delay(0.3).room(0.25).gain(0.32)",
         );
+        s.kit = Some("RolandTR909");
         v.push(s);
     }
     {
@@ -222,6 +225,7 @@ pub fn extras() -> Vec<GenreSpec> {
             "sawtooth",
             ".release(0.15).lpf(1600).gain(0.32).room(0.3)",
         );
+        s.kit = Some("RolandTR909");
         v.push(s);
     }
 
@@ -251,6 +255,7 @@ pub fn extras() -> Vec<GenreSpec> {
             ".release(0.3).gain(0.4).room(0.35)",
         );
         s.melody = walk(7, 4, 12, 4, 4, "wt_bell", ".delay(0.3).room(0.4).gain(0.3)");
+        s.kit = Some("RolandTR909");
         v.push(s);
     }
     {
@@ -277,6 +282,7 @@ pub fn extras() -> Vec<GenreSpec> {
             "sawtooth",
             ".release(0.16).lpf(1300).gain(0.28).room(0.2)",
         );
+        s.kit = Some("RolandTR909");
         v.push(s);
     }
     {
@@ -303,6 +309,7 @@ pub fn extras() -> Vec<GenreSpec> {
             "sawtooth",
             ".release(0.5).lpf(900).gain(0.34).room(0.8).delay(0.45)",
         );
+        s.kit = Some("RolandTR909");
         v.push(s);
     }
     {
@@ -330,6 +337,7 @@ pub fn extras() -> Vec<GenreSpec> {
             "sawtooth",
             ".release(0.14).lpf(1500).gain(0.3).room(0.2)",
         );
+        s.kit = Some("RolandTR909");
         v.push(s);
     }
     {
@@ -356,6 +364,7 @@ pub fn extras() -> Vec<GenreSpec> {
             "sawtooth",
             ".release(0.15).lpf(1400).gain(0.28).room(0.2)",
         );
+        s.kit = Some("RolandTR909");
         v.push(s);
     }
 
@@ -392,6 +401,7 @@ pub fn extras() -> Vec<GenreSpec> {
             "wt_lead",
             ".delay(0.35).room(0.4).gain(0.33)",
         );
+        s.kit = Some("RolandTR909");
         v.push(s);
     }
     {
@@ -427,6 +437,7 @@ pub fn extras() -> Vec<GenreSpec> {
             "wt_lead",
             ".delay(0.25).room(0.35).gain(0.28)",
         );
+        s.kit = Some("RolandTR909");
         v.push(s);
     }
     {
@@ -461,6 +472,7 @@ pub fn extras() -> Vec<GenreSpec> {
             "wt_pluck",
             ".delay(0.4).room(0.4).gain(0.3)",
         );
+        s.kit = Some("RolandTR909");
         v.push(s);
     }
 
@@ -495,6 +507,7 @@ pub fn extras() -> Vec<GenreSpec> {
             "wt_flute",
             ".delay(0.35).room(0.5).gain(0.3)",
         );
+        s.fill = true;
         v.push(s);
     }
     {
@@ -521,6 +534,7 @@ pub fn extras() -> Vec<GenreSpec> {
             "sawtooth",
             ".release(0.14).lpf(1500).gain(0.3).room(0.25)",
         );
+        s.fill = true;
         v.push(s);
     }
 
@@ -580,6 +594,7 @@ pub fn extras() -> Vec<GenreSpec> {
             "wt_lead",
             ".delay(0.3).room(0.4).gain(0.32)",
         );
+        s.kit = Some("RolandTR808");
         v.push(s);
     }
     {
@@ -602,6 +617,7 @@ pub fn extras() -> Vec<GenreSpec> {
             "sawtooth",
             ".release(0.2).lpf(1300).gain(0.3).room(0.3)",
         );
+        s.kit = Some("RolandTR808");
         v.push(s);
     }
 
@@ -631,6 +647,7 @@ pub fn extras() -> Vec<GenreSpec> {
             "sawtooth",
             ".release(0.15).lpf(2000).gain(0.36).room(0.3)",
         );
+        s.fill = true;
         v.push(s);
     }
     {
@@ -657,6 +674,7 @@ pub fn extras() -> Vec<GenreSpec> {
             "sawtooth",
             ".release(0.14).lpf(1700).gain(0.32).room(0.3)",
         );
+        s.fill = true;
         v.push(s);
     }
     {
@@ -830,6 +848,7 @@ pub fn extras() -> Vec<GenreSpec> {
             "sawtooth",
             ".release(0.1).lpf(1800).gain(0.3)",
         );
+        s.kit = Some("RolandTR909");
         v.push(s);
     }
     {
@@ -892,6 +911,7 @@ pub fn extras() -> Vec<GenreSpec> {
             "sawtooth",
             ".release(0.1).lpf(1600).gain(0.28)",
         );
+        s.fill = true;
         v.push(s);
     }
 
@@ -1134,6 +1154,7 @@ pub fn extras() -> Vec<GenreSpec> {
             "wt_pad",
             ".attack(0.5).release(1.2).lpf(1000).gain(0.3).room(0.5)",
         );
+        s.kit = Some("RolandTR808");
         v.push(s);
     }
     {
@@ -1165,6 +1186,7 @@ pub fn extras() -> Vec<GenreSpec> {
             "wt_bell",
             ".room(0.4).delay(0.3).gain(0.28)",
         );
+        s.kit = Some("RolandTR808");
         v.push(s);
     }
 
@@ -1202,6 +1224,7 @@ pub fn extras() -> Vec<GenreSpec> {
             "wt_pluck",
             ".delay(0.25).room(0.3).gain(0.3)",
         );
+        s.kit = Some("RolandTR707");
         v.push(s);
     }
     {
@@ -1236,6 +1259,7 @@ pub fn extras() -> Vec<GenreSpec> {
             "wt_lead",
             ".delay(0.3).room(0.35).gain(0.32)",
         );
+        s.kit = Some("LinnDrum");
         v.push(s);
     }
     {
@@ -1262,6 +1286,7 @@ pub fn extras() -> Vec<GenreSpec> {
             "sawtooth",
             ".release(0.18).lpf(1200).gain(0.38).room(0.3)",
         );
+        s.kit = Some("RolandTR909");
         v.push(s);
     }
 
@@ -1318,6 +1343,7 @@ pub fn extras() -> Vec<GenreSpec> {
             "sawtooth",
             ".release(0.12).lpf(1400).gain(0.28).room(0.3)",
         );
+        s.kit = Some("RolandTR909");
         v.push(s);
     }
     {
@@ -1381,6 +1407,7 @@ pub fn extras() -> Vec<GenreSpec> {
             "wt_bell",
             ".delay(0.35).room(0.4).gain(0.3)",
         );
+        s.fill = true;
         v.push(s);
     }
     {
@@ -1408,6 +1435,7 @@ pub fn extras() -> Vec<GenreSpec> {
             "sawtooth",
             ".release(0.1).lpf(1700).gain(0.28)",
         );
+        s.fill = true;
         v.push(s);
     }
 
@@ -1445,6 +1473,7 @@ pub fn extras() -> Vec<GenreSpec> {
             "wt_lead",
             ".delay(0.35).room(0.45).gain(0.32)",
         );
+        s.kit = Some("LinnDrum");
         v.push(s);
     }
     {
@@ -1472,6 +1501,7 @@ pub fn extras() -> Vec<GenreSpec> {
             "supersaw",
             ".release(0.2).lpf(1800).gain(0.32).room(0.35)",
         );
+        s.kit = Some("LinnDrum");
         v.push(s);
     }
     {
@@ -1639,6 +1669,7 @@ pub fn extras() -> Vec<GenreSpec> {
             "square",
             ".release(0.2).delay(0.25).room(0.3).gain(0.3)",
         );
+        s.kit = Some("LinnDrum");
         v.push(s);
     }
     {
@@ -1665,6 +1696,7 @@ pub fn extras() -> Vec<GenreSpec> {
             "sawtooth",
             ".release(0.15).lpf(1900).gain(0.34).room(0.3)",
         );
+        s.kit = Some("LinnDrum");
         v.push(s);
     }
     {
@@ -1720,6 +1752,7 @@ pub fn extras() -> Vec<GenreSpec> {
             "sawtooth",
             ".release(0.2).lpf(2400).gain(0.4).dist(0.2)",
         );
+        s.fill = true;
         v.push(s);
     }
 
@@ -1788,6 +1821,7 @@ pub fn extras() -> Vec<GenreSpec> {
             "gm_kalimba",
             ".delay(0.25).room(0.35).gain(0.32)",
         );
+        s.kit = Some("RolandTR909");
         v.push(s);
     }
     {
@@ -1834,6 +1868,7 @@ pub fn extras() -> Vec<GenreSpec> {
             "sawtooth",
             ".release(0.15).lpf(1300).gain(0.3).room(0.3)",
         );
+        s.kit = Some("RolandTR808");
         v.push(s);
     }
     {
@@ -1856,6 +1891,7 @@ pub fn extras() -> Vec<GenreSpec> {
             "sawtooth",
             ".release(0.15).lpf(1500).gain(0.32).room(0.3)",
         );
+        s.kit = Some("RolandTR808");
         v.push(s);
     }
 

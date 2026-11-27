@@ -4,6 +4,11 @@ Each release's notes, newest first. Add to `Unreleased` as changes land; `script
 
 ## Unreleased
 
+### Genres
+- **Generated genre pieces use real drum machines.** House, techno and trance play on the TR-909, trap, phonk and footwork on the TR-808, synth-pop, new wave, italo disco, synthwave and darksynth on the LinnDrum, and nu-disco on the TR-707. Every other genre keeps the default sampled kit. The starter-library demos under Genres are regenerated to match.
+- **The double-time drum fill is no longer on every genre.** It plays every fourth bar only in drum and bass, breaks, IDM and pop-punk, where a drummer would fill. Four-on-the-floor, half-time, dub and ambient pieces keep a steady kit.
+- **`genre_recipe` covers only hand-written recipes.** The 51 generated one-fragment recipes are gone. Asking for another genre points the assistant at `generate_pattern`, which still composes all of them.
+
 ## 0.1.0-alpha.30 (2026-11-14)
 
 ### Shows

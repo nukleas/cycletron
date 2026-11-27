@@ -569,6 +569,14 @@ pub struct GenreSpec {
     pub drums: Vec<DrumArchetype>,
     /// Chain tail for the drum part, e.g. `".gain(0.9)"`.
     pub drum_fx: String,
+    /// Drum-machine kit for every drum part (`.bank("RolandTR909")`), or `None`
+    /// for the default sampled kit. `.bank()` silently drops voices a kit
+    /// lacks, so composition rejects a kit that is missing any lane's sound.
+    pub kit: Option<&'static str>,
+    /// Double-time drum fill every 4th bar. On for genres whose drummers fill
+    /// (breaks, drum and bass, rock); off where doubling the whole kit would
+    /// break the groove (four-on-floor, half-time, dub, ambient).
+    pub fill: bool,
     pub bass: Option<BassSpec>,
     pub harmony: Option<HarmonySpec>,
     pub melody: MelodySpec,
@@ -644,6 +652,8 @@ fn house() -> GenreSpec {
             },
         ],
         drum_fx: ".gain(0.9)".into(),
+        kit: Some("RolandTR909"),
+        fill: false,
         bass: Some(BassSpec {
             style: BassStyle::OffbeatRoot,
             octave: 2,
@@ -695,6 +705,8 @@ fn drum_and_bass() -> GenreSpec {
             },
         ],
         drum_fx: ".gain(0.92)".into(),
+        kit: None,
+        fill: true,
         bass: Some(BassSpec {
             style: BassStyle::ReeseSparse,
             octave: 1,
@@ -737,6 +749,8 @@ fn techno() -> GenreSpec {
             DrumArchetype::EuclidTom { k: 5, n: 16 },
         ],
         drum_fx: ".gain(0.9)".into(),
+        kit: Some("RolandTR909"),
+        fill: false,
         bass: Some(BassSpec {
             style: BassStyle::Rolling16th,
             octave: 2,
@@ -771,6 +785,8 @@ fn ambient() -> GenreSpec {
         steps: 16,
         drums: vec![DrumArchetype::SparsePulse],
         drum_fx: ".gain(0.2).room(0.6)".into(),
+        kit: None,
+        fill: false,
         bass: Some(BassSpec {
             style: BassStyle::Drone,
             octave: 2,
@@ -821,6 +837,8 @@ fn hip_hop() -> GenreSpec {
             },
         ],
         drum_fx: ".gain(0.85)".into(),
+        kit: None,
+        fill: false,
         bass: Some(BassSpec {
             style: BassStyle::Walking,
             octave: 2,

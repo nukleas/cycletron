@@ -1,48 +1,9 @@
-// Chicago / deep house · A minor · 124 BPM
-// hats → groove → lift → fill  (4 cycles each)
-setbpm(124);
+// deep house in A minor (generated) — four-on-floor, offbeat bass, 7th stabs
+setbpm(122);
 
-"<hats groove@2 lift@2 fill>".slow(4).pickRestart({
-  hats: stack(
-    s("hh*8").gain("[0.18 0.10]*4"),
-    s("[~ oh]*4").gain(0.28)
-  ).bank("RolandTR909"),
-
-  groove: stack(
-    stack(
-      s("bd*4").gain(0.9),
-      s("[~ oh]*4").gain(0.36),
-      s("~ cp ~ cp").gain(0.55),
-      s("hh*16").gain("[0.16 0.09]*8")
-    ).bank("RolandTR909"),
-    note("~ a1 ~ a1 ~ a1 ~ a2").s("sawtooth")
-      .lpf(480).resonance(6).gain(0.5),
-    note("a1 ~ a1 ~ a1 ~ a1 ~").s("sine").lpf(160).gain(0.4)
-  ),
-
-  lift: stack(
-    stack(
-      s("bd*4").gain(0.92),
-      s("[~ oh]*4").gain(0.38),
-      s("~ cp ~ cp").gain(0.58),
-      s("hh*16").gain("[0.18 0.10]*8")
-    ).bank("RolandTR909"),
-    s("~ RolandTR909_rd ~ RolandTR909_rd").hpf(4000).gain(0.12),
-    note("~ a1 ~ a1 ~ a1 ~ a2").s("sawtooth")
-      .lpf(sine.range(450, 1400).slow(8)).resonance(7).gain(0.5),
-    chord("<Am7 Dm7 Em7 Am7>").voicing().s("sawtooth")
-      .struct("~ 1 ~ 1").release(0.16).lpf(1900).gain(0.38).room(0.3),
-    note("a4 ~ c5 ~ e5 ~ g5 a4 ~ e5 ~ c5 ~ a4 ~")
-      .s("triangle").delay(0.25).delaytime(0.375).room(0.28).gain(0.28)
-  ),
-
-  fill: stack(
-    stack(
-      s("bd*4").gain(0.9),
-      s("~ cp ~ cp").gain(0.5),
-      s("hh*8").gain(0.16),
-      s("~ ~ ~ sd*8").gain(0.38)
-    ).bank("RolandTR909"),
-    note("~ a1 ~ a1 ~ a1 ~ a2").s("sawtooth").lpf(700).resonance(6).gain(0.45)
-  )
-})
+stack(
+  s("bd ~ ~ ~ bd ~ ~ ~ bd ~ ~ ~ bd ~ ~ ~, ~ ~ oh ~ ~ ~ oh ~ ~ ~ oh ~ ~ ~ oh ~, ~ ~ ~ ~ cp ~ ~ ~ ~ ~ ~ ~ cp ~ ~ ~, hh ~ hh ~ hh ~ hh ~ hh ~ hh ~ hh ~ hh ~").bank("RolandTR909").gain(0.48),
+  note("~ a2 ~ a2 ~ a2 ~ a3").s("sawtooth").lpf(600).resonance(6).gain(0.27),
+  note("<[a3, c4, e4, g4] [f4, a4, c5, e5] [g4, b4, d5, f5] [e4, g4, b4, d5]>").s("sawtooth").struct("~ 1 ~ 1").release(0.16).lpf(1900).gain(0.22).room(0.3),
+  note("<[a5 ~ c6 ~ g5 ~ e5 ~] [a5 ~ c6 ~ g5 ~ e5 ~] [c6 ~ e6 ~ b5 ~ g5 ~] [e5 ~ e5 ~ a5 ~ a5 ~]>").s("triangle").delay(0.25).room(0.3).gain(0.19)
+)

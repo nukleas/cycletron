@@ -401,4 +401,47 @@ mod tests {
             resolve_patterns(r#"stack(s("bd*4"), note("c3").s("sine"))"#, false).unwrap();
         assert_eq!(stems.len(), 1, "no split when stems are not wanted");
     }
+    /// One second of `code` rendered through the bundled set.
+    fn mono_of(code: &str) -> Vec<f32> {
+        let (stems, tempo) = resolve_patterns(code, false).unwrap();
+        render_pcm(
+            &mix_of(&stems),
+            resolve_tempo(tempo, Some(120.0)),
+            0.7,
+            1.0,
+            &test_support::cycletron_set(),
+        )
+        .expect("render")
+        .mono()
+    }
+
+    fn peak(samples: &[f32]) -> f32 {
+        samples.iter().fold(0.0f32, |m, s| m.max(s.abs()))
+    }
+
+    /// A sound the loaded set cannot resolve — an unknown bank, or a voice a
+    /// kit lacks — does not go silent: it plays a fixed quiet placeholder
+    /// tone. A kit voice is therefore only proven by being audible AND not
+    /// that placeholder, for every voice of every kit the generator assigns.
+    #[test]
+    fn every_voice_of_every_generated_kit_is_real() {
+        let placeholder = mono_of(r#"s("bd").bank("NoSuchKit")"#);
+        assert!(peak(&placeholder) > 0.0, "control: the placeholder sounds");
+        let kits: std::collections::BTreeSet<&str> = cycletron_gen::spec::registry()
+            .iter()
+            .filter_map(|s| s.kit)
+            .collect();
+        assert!(!kits.is_empty());
+        for kit in kits {
+            let (_, _, voices) = cycletron_analysis::sounds::MACHINE_KITS
+                .iter()
+                .find(|(bank, _, _)| *bank == kit)
+                .unwrap_or_else(|| panic!("{kit} is not a known kit"));
+            for voice in *voices {
+                let pcm = mono_of(&format!(r#"s("{voice}").bank("{kit}")"#));
+                assert!(peak(&pcm) > 0.005, "{kit} {voice} is silent");
+                assert_ne!(pcm, placeholder, "{kit} {voice} did not resolve");
+            }
+        }
+    }
 }
