@@ -10,9 +10,24 @@
 
 use crate::client::AgentError;
 use crate::types::{AgentEvent, ContentBlock, MessagesResponse};
+use reqwest::header::HeaderMap;
 use serde_json::{Value, json};
+use std::time::Duration;
 use tokio::sync::mpsc;
 use tracing::{error, warn};
+
+/// Shared HTTP client configuration for all streaming LLM providers: bounded
+/// TCP connect timeout (so dead local/remote endpoints cannot hang a turn
+/// indefinitely) and TCP keepalive across long SSE streams, with no total
+/// wall-clock cap on active token streaming.
+pub fn build_http_client(headers: HeaderMap) -> reqwest::Client {
+    reqwest::Client::builder()
+        .default_headers(headers)
+        .connect_timeout(Duration::from_secs(15))
+        .tcp_keepalive(Duration::from_secs(30))
+        .build()
+        .expect("failed to build HTTP client")
+}
 
 /// The decode half of a streaming response. The shared [`drive_stream`] loop
 /// owns the transport; the decoder owns the wire format (it parses its own

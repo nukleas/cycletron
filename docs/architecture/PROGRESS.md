@@ -27,3 +27,10 @@
   - `docs/architecture/ADR.md`
   - `docs/architecture/TASK_POOL.md`
   - `docs/architecture/PROGRESS.md`
+
+### Round 2 — Domain Model & Crate Boundary Consolidation
+- **Changes**:
+  - Deleted unused `Error::{PatternValidation,Audio,Agent}` and `TransportState` from `cycletron-core`.
+  - Encapsulated `Session` undo/redo history privately (`Vec<String>`), deleting unused `NamedSection`, `PatternEntry`, `PatternSource`, `set_pattern_from_user`, `transport_state`, and the zero-caller `get_pattern_history` IPC leak; added `Session` unit tests.
+  - Promoted `validate_playable` into `cycletron-analysis` (with unit tests) and migrated `tools/corpus-check` to call it directly.
+  - Consolidated streaming provider HTTP client construction into `cycletron_agent::sse::build_http_client` with 15s TCP connect timeout and 30s TCP keepalive across `ClaudeClient`, `OpenAiClient`, and `CodexClient`.

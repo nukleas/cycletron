@@ -204,15 +204,6 @@ pub fn reload_corpus(state: State<'_, AppState>) -> Result<usize, String> {
     state.load_knowledge().map_err(|e| format!("{e:#}"))
 }
 
-/// Get pattern history for the current session.
-#[tauri::command]
-pub fn get_pattern_history(
-    state: State<'_, AppState>,
-) -> Vec<cycletron_core::session::PatternEntry> {
-    let session = state.session.lock();
-    session.pattern_history.clone()
-}
-
 /// Get current config.
 #[tauri::command]
 pub fn get_config(state: State<'_, AppState>) -> cycletron_core::config::AppConfig {

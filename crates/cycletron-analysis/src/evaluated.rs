@@ -107,6 +107,39 @@ pub fn validate_emits(code: &str, window: usize) -> Result<(), String> {
     }
 }
 
+/// Strict playability gate: evaluates `code` across `window` cycles, requires
+/// at least one emitted hap, and fails on dead-layer bugs (`unvoiced-chord` in
+/// source or `unknown-sound` against `known`). Advisory mix/form findings do
+/// not fail this check.
+pub fn validate_playable(
+    code: &str,
+    window: usize,
+    known: &crate::sounds::SoundSet,
+) -> Result<(), String> {
+    let ev = Evaluated::new(code, window)?;
+    if !ev.has_any_haps() {
+        return Err(format!(
+            "pattern emits no events in {window} cycles — silent pattern"
+        ));
+    }
+    let mut dead: Vec<String> = Vec::new();
+    for f in crate::lint_source(code) {
+        if f.code == "unvoiced-chord" {
+            dead.push(format!("{}: {}", f.code, f.message));
+        }
+    }
+    for f in crate::lint_digest(ev.digest(), known) {
+        if f.code == "unknown-sound" {
+            dead.push(format!("{}: {}", f.code, f.message));
+        }
+    }
+    if dead.is_empty() {
+        Ok(())
+    } else {
+        Err(dead.join("\n"))
+    }
+}
+
 /// Fold raw per-cycle haps into the serializable digest (onset events only).
 fn fold_digest(
     haps: &[Vec<Hap<Value>>],

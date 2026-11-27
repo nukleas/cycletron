@@ -321,41 +321,12 @@ fn classify_error(e: &str) -> &'static str {
     }
 }
 
-/// The same evaluation pipeline the in-app agent uses, plus a non-emptiness
-/// assertion: a pattern that parses but produces no events across the scan
-/// window is almost certainly a curation mistake.
+/// The same evaluation pipeline the in-app agent uses, plus non-emptiness and
+/// dead-layer assertions (`unvoiced-chord`, `unknown-sound`).
 fn validate(code: &str) -> Result<(), String> {
-    // Scan a small window, not just cycle 0 — full songs legitimately open
-    // with a rest/pickup, so a strict cycle-0 check false-fails them. One
-    // evaluation serves the emptiness gate AND the silence lint below.
     const WINDOW: usize = 8;
-    let ev = cycletron_analysis::Evaluated::new(code, WINDOW)?;
-    if !ev.has_any_haps() {
-        return Err(format!(
-            "pattern emits no events in {WINDOW} cycles — silent pattern"
-        ));
-    }
-    // Silence lint: a pattern can parse + emit haps yet still ship a DEAD layer —
-    // an unvoiced `chord(...)` (never expands to pitches) or an invented sound
-    // name (falls back to sine). Gate on those two silent-bug classes (same
-    // checks song-check runs); clipping/mono/etc. stay advisory-only.
-    let mut dead: Vec<String> = Vec::new();
-    for f in cycletron_analysis::lint_source(code) {
-        if f.code == "unvoiced-chord" {
-            dead.push(format!("{}: {}", f.code, f.message));
-        }
-    }
     let known = cycletron_analysis::sounds::SoundSet::builtin_only();
-    for f in cycletron_analysis::lint_digest(ev.digest(), &known) {
-        if f.code == "unknown-sound" {
-            dead.push(format!("{}: {}", f.code, f.message));
-        }
-    }
-    if dead.is_empty() {
-        Ok(())
-    } else {
-        Err(dead.join("\n"))
-    }
+    cycletron_analysis::validate_playable(code, WINDOW, &known)
 }
 
 fn short(p: &Path) -> String {

@@ -331,7 +331,6 @@ pub fn run() {
             commands::critique_form,
             commands::genre_recipe,
             commands::reload_corpus,
-            commands::get_pattern_history,
             commands::get_config,
             commands::clear_session,
             commands::open_file,

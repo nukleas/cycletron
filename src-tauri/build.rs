@@ -15,7 +15,6 @@ const COMMANDS: &[&str] = &[
     "critique_pattern",
     "critique_form",
     "genre_recipe",
-    "get_pattern_history",
     "get_config",
     "clear_session",
     "open_file",

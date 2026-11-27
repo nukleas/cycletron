@@ -1,4 +1,4 @@
-use crate::sse::drive_stream;
+use crate::sse::{build_http_client, drive_stream};
 use crate::stream::StreamAccumulator;
 use crate::types::*;
 use reqwest::header::{CONTENT_TYPE, HeaderMap, HeaderValue};
@@ -28,13 +28,8 @@ impl ClaudeClient {
         headers.insert("anthropic-version", HeaderValue::from_static(API_VERSION));
         headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
 
-        let http = reqwest::Client::builder()
-            .default_headers(headers)
-            .build()
-            .expect("failed to build HTTP client");
-
         Self {
-            http,
+            http: build_http_client(headers),
             model: model.to_string(),
             max_tokens,
         }

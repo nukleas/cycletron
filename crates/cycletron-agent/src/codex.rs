@@ -6,7 +6,7 @@
 
 use crate::client::AgentError;
 use crate::provider::LlmProvider;
-use crate::sse::{StreamDecoder, ToolBuf, drive_stream, finish_tool_calls};
+use crate::sse::{StreamDecoder, ToolBuf, build_http_client, drive_stream, finish_tool_calls};
 use crate::types::*;
 use reqwest::header::{AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderValue};
 use serde_json::{Value, json};
@@ -48,11 +48,6 @@ impl CodexClient {
         );
         headers.insert("originator", HeaderValue::from_static("codex_cli_rs"));
 
-        let http = reqwest::Client::builder()
-            .default_headers(headers)
-            .build()
-            .expect("failed to build Codex HTTP client");
-
         let base = base_url
             .unwrap_or("https://chatgpt.com/backend-api/codex")
             .trim_end_matches('/');
@@ -63,7 +58,7 @@ impl CodexClient {
         };
 
         Self {
-            http,
+            http: build_http_client(headers),
             endpoint,
             model: model.to_string(),
             max_tokens,

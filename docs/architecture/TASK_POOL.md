@@ -4,7 +4,7 @@
 
 - [x] **R1: Architecture Map, ADRs, Task Pool & Behavioral Baseline**
   - Survey all crates, `src-tauri`, `ui/`, `site/`, `tools/`, and CI workflows; establish isolated worktree and baseline verification.
-- [ ] **R2: Domain Model & Crate Boundary Consolidation (`cycletron-core`, `cycletron-agent`, `cycletron-analysis`, `corpus-check`)**
+- [x] **R2: Domain Model & Crate Boundary Consolidation (`cycletron-core`, `cycletron-agent`, `cycletron-analysis`, `corpus-check`)**
   - Delete dead legacy types/variants (`TransportState`, `NamedSection`, `Error::{PatternValidation,Audio,Agent}`, `PatternSource::Corpus`, unused `Session` methods) and encapsulate `Session` undo stack privately.
   - Extract canonical `cycletron_analysis::validate_playable` and migrate `tools/corpus-check`.
   - Unify `reqwest::Client` construction with `connect_timeout` + TCP keepalive across all 3 `cycletron-agent` providers.

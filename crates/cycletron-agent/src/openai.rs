@@ -13,7 +13,7 @@
 
 use crate::client::AgentError;
 use crate::provider::LlmProvider;
-use crate::sse::{StreamDecoder, ToolBuf, drive_stream, finish_tool_calls};
+use crate::sse::{StreamDecoder, ToolBuf, build_http_client, drive_stream, finish_tool_calls};
 use crate::types::*;
 use reqwest::header::{AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderValue};
 use serde::Deserialize;
@@ -45,13 +45,8 @@ impl OpenAiClient {
             headers.insert(AUTHORIZATION, v);
         }
 
-        let http = reqwest::Client::builder()
-            .default_headers(headers)
-            .build()
-            .expect("failed to build HTTP client");
-
         Self {
-            http,
+            http: build_http_client(headers),
             base_url: base_url.trim_end_matches('/').to_string(),
             model: model.to_string(),
             max_tokens,

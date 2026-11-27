@@ -38,7 +38,6 @@
     "allow-critique-pattern",
     "allow-critique-form",
     "allow-genre-recipe",
-    "allow-get-pattern-history",
     "allow-get-config",
     "allow-clear-session",
     "allow-open-file",

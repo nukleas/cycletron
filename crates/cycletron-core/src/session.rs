@@ -3,47 +3,22 @@ use chrono::Utc;
 use std::path::PathBuf;
 use uuid::Uuid;
 
-/// Manages the state of a single composition session.
+/// Manages the state of a single composition session, encapsulating its chat
+/// transcript, active buffer, file association, and pattern undo/redo stack.
 pub struct Session {
     pub id: String,
     pub messages: Vec<ChatMessage>,
     pub current_pattern: Option<String>,
-    pub pattern_history: Vec<PatternEntry>,
-    pub named_sections: Vec<NamedSection>,
     pub tempo: f64,
     pub playback: PlaybackState,
-    /// Index into pattern_history for undo/redo.
-    history_index: Option<usize>,
     /// Path of the file currently backing this session, if any.
     pub file_path: Option<PathBuf>,
     /// Code content as it was last written to / read from disk.
     /// Used to detect unsaved changes (dirty state).
     pub last_saved_snapshot: Option<String>,
-}
-
-/// A named section in the current composition.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-pub struct NamedSection {
-    pub name: String,
-    pub code: String,
-}
-
-/// An entry in the pattern history.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-pub struct PatternEntry {
-    pub id: String,
-    pub code: String,
-    pub label: String,
-    pub timestamp: chrono::DateTime<chrono::Utc>,
-    pub source: PatternSource,
-}
-
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum PatternSource {
-    Ai,
-    User,
-    Corpus,
+    /// Encapsulated undo/redo pattern stack and cursor.
+    history: Vec<String>,
+    history_index: Option<usize>,
 }
 
 impl Session {
@@ -52,13 +27,12 @@ impl Session {
             id: Uuid::new_v4().to_string(),
             messages: Vec::new(),
             current_pattern: None,
-            pattern_history: Vec::new(),
-            named_sections: Vec::new(),
             tempo: default_tempo,
             playback: PlaybackState::Stopped,
-            history_index: None,
             file_path: None,
             last_saved_snapshot: None,
+            history: Vec::new(),
+            history_index: None,
         }
     }
 
@@ -82,7 +56,7 @@ impl Session {
         self.file_path = None;
         self.last_saved_snapshot = None;
         self.current_pattern = None;
-        self.pattern_history.clear();
+        self.history.clear();
         self.history_index = None;
     }
 
@@ -133,30 +107,12 @@ impl Session {
     }
 
     pub fn set_pattern(&mut self, code: String) {
-        self.push_pattern(code.clone(), "pattern", PatternSource::Ai);
-        self.current_pattern = Some(code);
-    }
-
-    pub fn set_pattern_from_user(&mut self, code: String) {
-        self.push_pattern(code.clone(), "user edit", PatternSource::User);
-        self.current_pattern = Some(code);
-    }
-
-    fn push_pattern(&mut self, code: String, label: &str, source: PatternSource) {
-        // Truncate any redo history
         if let Some(idx) = self.history_index {
-            self.pattern_history.truncate(idx + 1);
+            self.history.truncate(idx + 1);
         }
-
-        let entry = PatternEntry {
-            id: Uuid::new_v4().to_string(),
-            code,
-            label: label.to_string(),
-            timestamp: Utc::now(),
-            source,
-        };
-        self.pattern_history.push(entry);
-        self.history_index = Some(self.pattern_history.len() - 1);
+        self.history.push(code.clone());
+        self.history_index = Some(self.history.len() - 1);
+        self.current_pattern = Some(code);
     }
 
     /// Undo to previous pattern. Returns the pattern code if available.
@@ -166,7 +122,7 @@ impl Session {
             return None;
         }
         self.history_index = Some(idx - 1);
-        let code = &self.pattern_history[idx - 1].code;
+        let code = &self.history[idx - 1];
         self.current_pattern = Some(code.clone());
         Some(code)
     }
@@ -174,21 +130,44 @@ impl Session {
     /// Redo to next pattern. Returns the pattern code if available.
     pub fn redo(&mut self) -> Option<&str> {
         let idx = self.history_index?;
-        if idx + 1 >= self.pattern_history.len() {
+        if idx + 1 >= self.history.len() {
             return None;
         }
         self.history_index = Some(idx + 1);
-        let code = &self.pattern_history[idx + 1].code;
+        let code = &self.history[idx + 1];
         self.current_pattern = Some(code.clone());
         Some(code)
     }
+}
 
-    pub fn transport_state(&self) -> TransportState {
-        TransportState {
-            playback: self.playback,
-            tempo: self.tempo,
-            cycle: 0.0,
-            pattern_code: self.current_pattern.clone(),
-        }
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn undo_redo_and_branch_truncation() {
+        let mut s = Session::new(120.0);
+        assert!(s.undo().is_none());
+        assert!(s.redo().is_none());
+
+        s.set_pattern("s(\"bd\")".into());
+        s.set_pattern("s(\"bd sd\")".into());
+        s.set_pattern("s(\"bd sd hh\")".into());
+
+        assert_eq!(s.undo(), Some("s(\"bd sd\")"));
+        assert_eq!(s.current_pattern.as_deref(), Some("s(\"bd sd\")"));
+        assert_eq!(s.undo(), Some("s(\"bd\")"));
+        assert!(s.undo().is_none());
+
+        assert_eq!(s.redo(), Some("s(\"bd sd\")"));
+
+        // Pushing a new pattern after undo drops the forward redo branch.
+        s.set_pattern("s(\"cp\")".into());
+        assert!(s.redo().is_none());
+        assert_eq!(s.undo(), Some("s(\"bd sd\")"));
+
+        s.new_file();
+        assert!(s.current_pattern.is_none());
+        assert!(s.undo().is_none());
     }
 }

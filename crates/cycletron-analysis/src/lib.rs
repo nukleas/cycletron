@@ -24,7 +24,7 @@ pub mod spectrum;
 
 pub use arrangement::*;
 pub use critique::*;
-pub use evaluated::{Evaluated, MAX_ANALYSIS_CYCLES, validate_emits};
+pub use evaluated::{Evaluated, MAX_ANALYSIS_CYCLES, validate_emits, validate_playable};
 pub use execute::execute;
 pub use form::*;
 pub use inspect::*;
@@ -106,6 +106,15 @@ mod tests {
             f.iter().all(|f| f.severity != "warn"),
             "clean pattern warned: {f:?}"
         );
+    }
+
+    #[test]
+    fn validate_playable_rejects_silent_and_dead_layers() {
+        let k = known();
+        assert!(validate_playable("s(\"bd*4\")", 8, &k).is_ok());
+        assert!(validate_playable("silence()", 8, &k).is_err());
+        assert!(validate_playable("s(\"bd nonexistent_synth\")", 8, &k).is_err());
+        assert!(validate_playable("chord(\"Cm7 FM7\").s(\"supersaw\")", 8, &k).is_err());
     }
 
     #[test]
