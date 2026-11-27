@@ -6,15 +6,15 @@
  *
  * Never throws — diagnostic logging must never break the feature it observes.
  */
+import {invokeSilent} from './tauri.js';
+
 export async function diag(
     level: 'info' | 'warn' | 'error' | 'debug',
     target: string,
     message: string,
 ): Promise<void> {
     try {
-        const api = window.__TAURI__?.core;
-        if (!api?.invoke) return;
-        await api.invoke('log_diagnostic', {level, target, message});
+        await invokeSilent('log_diagnostic', {level, target, message});
     } catch {
         // Swallow — diagnostics must never disrupt the host call.
     }

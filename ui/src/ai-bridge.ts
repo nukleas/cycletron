@@ -13,7 +13,7 @@ import {addTask, removeTask} from './dock-badge.js';
 import {renderMarkdownToHtml, enhanceCodeBlocks} from './markdown.js';
 import {openExternal} from './external-link.js';
 import {aiConsent} from './ai-consent.js';
-import {invoke as ipc, isTauri} from './tauri.js';
+import {emit, invoke, isTauri, listen} from './tauri.js';
 import {createToolRow, completeToolRow, failToolRow} from './ai-tool-row.js';
 import type {AgentEvent, SendReply, UserSettings} from './types/tauri-commands.js';
 
@@ -43,7 +43,7 @@ let chatNotice: ((text: string) => void) | null = null;
  */
 export async function clearSession(): Promise<void> {
     try {
-        await ipc('clear_session');
+        await invoke('clear_session');
     } catch (e) {
         // The backend refuses while a reply is in flight; the transcript stays.
         chatNotice?.(`Not cleared: ${e}`);
@@ -78,7 +78,7 @@ async function applyConsent() {
     if (!panel) return;
     let consent = false;
     try {
-        const s = await ipc<UserSettings>('get_user_settings');
+        const s = await invoke<UserSettings>('get_user_settings');
         consent = !!s.ai_consent;
     } catch {
         /* default off */
@@ -104,10 +104,7 @@ function wirePanelToggle(): void {
 
 /** Wire the chat form, quick prompts, and agent-event stream. Runs once. */
 async function wireAiChat() {
-    const tauri = window.__TAURI__;
-    if (!tauri) return;
-    const { invoke } = tauri.core;
-    const { listen } = tauri.event;
+    if (!isTauri) return;
 
     const messagesEl = document.getElementById('aiMessages')!;
     const form = document.getElementById('aiForm') as HTMLFormElement;
@@ -305,9 +302,7 @@ async function wireAiChat() {
                     setTempo(parseFloat(data.payload));
                 } else if (data.name === '__library_changed') {
                     // Agent wrote to the library — refresh the file tree + toast.
-                    try {
-                        window.__TAURI__?.event?.emit?.('library-changed', data.payload);
-                    } catch { /* non-tauri */ }
+                    void emit('library-changed', data.payload);
                     void notify('Library updated', data.payload);
                 }
                 break;

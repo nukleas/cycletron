@@ -9,10 +9,11 @@
  *   - global shortcuts (app-local): Cmd+O/S/Shift+S/N
  */
 
-import {invoke, isTauri, isWeb} from './tauri.js';
+import {invoke, isTauri, isWeb, listen} from './tauri.js';
 import {WEB_LIBRARY_ROOT} from './web-backend.js';
 import {confirmDialog} from './dialog.js';
 import {fileManager} from './file-manager.js';
+import {liveShow} from './show/live.js';
 import {initMenuEvents} from './menu-events.js';
 import {initDragDrop} from './drag-drop.js';
 import {soundsPanel} from './sounds-panel.js';
@@ -46,6 +47,8 @@ import {toolRowFromTrace} from './ai-tool-row.js';
 import {loadLibraryPacks} from './viz/pack-loader.js';
 import type {CurrentFile, SessionSnapshot, UserSettings, WhatsNew} from './types/tauri-commands.js';
 
+
+fileManager.setShowOpener((path) => liveShow.open(path));
 
 document.addEventListener('DOMContentLoaded', () => {
     // Scrub any coi-serviceworker left over from previous dev sessions.
@@ -251,9 +254,7 @@ function setupMidiLabTriggers(): void {
  *  hand-off (i.e. user double-clicks a .strudel/.mid in Finder). */
 function setupOpenFilesListener(): void {
     if (!isTauri) return;
-    const event = window.__TAURI__?.event;
-    if (!event?.listen) return;
-    void event.listen('open-files', async (e: any) => {
+    void listen<string[]>('open-files', async (e) => {
         const paths: string[] = e.payload ?? [];
         void diag('info', 'open-files', `received ${paths.length} path(s): ${paths.join(', ')}`);
         for (const p of paths) {
@@ -272,9 +273,7 @@ function setupOpenFilesListener(): void {
  *  - window not focused → also fire a notification */
 function setupExternalChangeListener(): void {
     if (!isTauri) return;
-    const event = window.__TAURI__?.event;
-    if (!event?.listen) return;
-    void event.listen('file-externally-changed', async (e: any) => {
+    void listen<string | null>('file-externally-changed', async (e) => {
         const path: string | null = e.payload ?? null;
         if (!path) return;
         // Rust already drops our own saves; only the open file matters here.

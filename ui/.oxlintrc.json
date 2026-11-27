@@ -25,10 +25,36 @@
       {
         "property": "insertAdjacentHTML",
         "message": "Build HTML with escapeHtml (src/html.ts) or renderMarkdownToHtml (src/markdown.ts), set textContent, build nodes, or clear with replaceChildren(). Raw HTML sinks are only allowed in those two files."
+      },
+      {
+        "property": "__TAURI__",
+        "message": "Access Tauri IPC and events through src/tauri.ts rather than reading window.__TAURI__ directly."
       }
     ]
   },
   "overrides": [
+    {
+      "files": [
+        "src/tauri.ts"
+      ],
+      "rules": {
+        "no-restricted-properties": [
+          "error",
+          {
+            "property": "innerHTML",
+            "message": "Build HTML with escapeHtml (src/html.ts) or renderMarkdownToHtml (src/markdown.ts), set textContent, build nodes, or clear with replaceChildren()."
+          },
+          {
+            "property": "outerHTML",
+            "message": "Build HTML with escapeHtml (src/html.ts) or renderMarkdownToHtml (src/markdown.ts), set textContent, build nodes, or clear with replaceChildren()."
+          },
+          {
+            "property": "insertAdjacentHTML",
+            "message": "Build HTML with escapeHtml (src/html.ts) or renderMarkdownToHtml (src/markdown.ts), set textContent, build nodes, or clear with replaceChildren()."
+          }
+        ]
+      }
+    },
     {
       "files": [
         "worklet.ts",
@@ -101,8 +127,14 @@
         "src/sounds-panel.ts",
         "src/updater.ts"
       ],
-      "rules": {
-        "no-restricted-properties": "off"
+        "rules": {
+        "no-restricted-properties": [
+          "error",
+          {
+            "property": "__TAURI__",
+            "message": "Access Tauri IPC and events through src/tauri.ts rather than reading window.__TAURI__ directly."
+          }
+        ]
       }
     }
   ]

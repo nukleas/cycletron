@@ -12,6 +12,7 @@ import {midiLab} from './midi-lab.js';
 import {videoRender} from './show/render-video.js';
 import {diag} from './diagnostics.js';
 import {basename} from './paths.js';
+import {invoke} from './tauri.js';
 
 interface MenuItem {
     label: string;
@@ -200,7 +201,7 @@ class FileMenuButton {
             label: 'Clear Recent Files',
             run: async () => {
                 try {
-                    await window.__TAURI__?.core?.invoke('clear_recents');
+                    await invoke('clear_recents');
                 } catch (e) {
                     void diag('warn', 'file-menu', `clear_recents failed: ${e}`);
                 }

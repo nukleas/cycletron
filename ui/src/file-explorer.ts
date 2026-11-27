@@ -9,7 +9,7 @@
  * tracking, and recents stay consistent with Cmd+O / Cmd+S flows.
  */
 
-import {hasLibrary, invoke} from './tauri.js';
+import {hasLibrary, invoke, isTauri, listen} from './tauri.js';
 import {escapeHtml} from './html.js';
 import {fileManager, isShowPath} from './file-manager.js';
 import {confirmDialog, errorDialog, openPathDialog} from './dialog.js';
@@ -135,11 +135,10 @@ export class FileExplorer {
     }
 
     private async listenLibraryChanged(): Promise<void> {
-        const event = window.__TAURI__?.event;
-        if (!event?.listen) return;
+        if (!isTauri) return;
         // Returns an unlisten fn — we keep it implicit since the explorer
         // lives for the lifetime of the app.
-        await event.listen('library-changed', () => {
+        await listen('library-changed', () => {
             void this.refresh();
         });
     }

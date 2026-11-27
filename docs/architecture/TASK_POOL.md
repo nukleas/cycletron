@@ -12,7 +12,7 @@
   - Introduce `src-tauri/src/fs_util.rs` for atomic file writes, `0600` private writes, atomic JSON load/save, and cross-platform `home_dir()`; migrate `files.rs`, `settings.rs`, `library.rs`, `persistence.rs`, `secrets.rs`, `oauth_store.rs`, `desktop_theme.rs`, `library_index.rs`, and `agent_loop.rs`.
   - Add bounded HTTP timeouts to `oauth_store.rs`, `xai_oauth.rs`, and `codex_oauth.rs`; replace non-Unix predictable PKCE randomness in `codex_oauth.rs` with OS CSPRNG (`uuid::Uuid::new_v4`); deduplicate OAuth provider activation in `commands.rs`.
   - Remove ghost `is_dirty` permission and 7 zero-caller legacy IPC commands (`get_config`, `get_pattern_history`, `get_midi_input_status`, `validate_pattern`, `critique_pattern`, `critique_form`, `genre_recipe`), and enforce exact bidirectional command/capability equality in `command_permission_tests`.
-- [ ] **R4: Frontend Decoupling — Acyclic Graph & Canonical Tauri Gateway (`ui/`)**
+- [x] **R4: Frontend Decoupling — Acyclic Graph & Canonical Tauri Gateway (`ui/`)**
   - Break runtime circular dependency `ui/src/file-manager.ts` ↔ `ui/src/show/live.ts`.
   - Route all 6 direct `window.__TAURI__` callers through `ui/src/tauri.ts` (`invoke`, `invokeSilent`, `listen`, `emit`), delete deprecated `ExportWavResult`, and enforce `__TAURI__` ban via `oxlint`.
 - [ ] **R5: UI HTML Sink Reduction (`ui/`)**

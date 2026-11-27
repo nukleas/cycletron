@@ -7,7 +7,6 @@
  */
 
 import {invoke, isTauri, listen} from './tauri.js';
-import {liveShow} from './show/live.js';
 import {showPane} from './show/show-pane.js';
 import {notify} from './notifications.js';
 import {addTask, removeTask} from './dock-badge.js';
@@ -58,6 +57,12 @@ export class FileManager {
     private currentName: string = 'untitled';
     private lastSavedCode: string = '';
     private dirty = false;
+    private showOpener: ((path: string) => Promise<void>) | null = null;
+
+    /** Register the handler that opens `.show.toml` files (wired at boot to avoid cyclic imports). */
+    setShowOpener(opener: (path: string) => Promise<void>): void {
+        this.showOpener = opener;
+    }
 
     async init(): Promise<void> {
         if (!isTauri) return;
@@ -143,7 +148,7 @@ export class FileManager {
      */
     async openPath(path: string, opts?: {force?: boolean; playing?: boolean}): Promise<void> {
         if (isShowPath(path)) {
-            await liveShow.open(path);
+            await this.showOpener?.(path);
             return;
         }
         if (/\.toml$/i.test(path)) {

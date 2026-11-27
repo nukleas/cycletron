@@ -165,9 +165,6 @@ export interface ExportAudioResult {
     notes: string[];
 }
 
-/** @deprecated alias — prefer ExportAudioResult */
-export type ExportWavResult = ExportAudioResult;
-
 /** Result of `export_midi` (strudio to-midi path). */
 export interface ExportMidiResult {
     path: string;
