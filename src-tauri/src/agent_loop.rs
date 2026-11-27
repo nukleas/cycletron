@@ -1535,7 +1535,8 @@ fn tool_genre_recipe(input: &serde_json::Value, state: &AppState) -> ToolResult 
         return Ok(ToolOutcome::failed(
             ToolCategory::NotFound,
             format!(
-                "No recipe matches '{query}'. Available: {}.",
+                "No recipe matches '{query}'. Recipes exist for: {}. For a full piece in \
+                 any other genre, call generate_pattern with genre='{query}'.",
                 names.join(", ")
             ),
         ));

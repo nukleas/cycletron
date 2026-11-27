@@ -18,7 +18,6 @@ members = [
     "tools/strudel-search",
     "tools/agent-stats",
     "tools/gen-pattern",
-    "tools/gen-recipes",
 ]
 resolver = "2"
 

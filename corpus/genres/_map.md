@@ -52,7 +52,7 @@ a researched `corpus/genres/<g>.md` exists; blank = sketch awaiting Phase 2.
 
 | genre | bpm | mood | swing | drums | bass | spec | recipe |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| big beat | 128–132 | funky | — | breakbeat + closed-hats(2,0) | octave | ✓ |  |
+| big beat | 128–132 | funky | — | breakbeat + closed-hats(2,0) | octave | ✓ | ✓ |
 | nu skool breaks | 128–132 | electro | — | breakbeat + closed-hats(2,1) | reese | ✓ |  |
 | broken beat | 118–122 | jazzy | 0.30 | breakbeat + closed-hats(2,1) | walking | ✓ |  |
 
@@ -182,4 +182,4 @@ a researched `corpus/genres/<g>.md` exists; blank = sketch awaiting Phase 2.
 
 ---
 
-**22** families · **64** genres · **64** spec-covered · **12** recipe-covered
+**22** families · **64** genres · **64** spec-covered · **13** recipe-covered
