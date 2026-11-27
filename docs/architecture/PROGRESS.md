@@ -46,3 +46,8 @@
   - Eliminated the runtime circular dependency between `ui/src/file-manager.ts` and `ui/src/show/live.ts` by inverting `.show.toml` opening via `fileManager.setShowOpener(...)` registered at boot (`boot.ts`).
   - Extended `ui/src/tauri.ts` with `invokeSilent` and `emit` (removing the reverse dependency on `diagnostics.ts`), migrated all 6 direct `window.__TAURI__` callers (`ai-bridge.ts`, `boot.ts`, `diagnostics.ts`, `file-explorer.ts`, `file-menu-button.ts`, `midi-input.ts`) to `src/tauri.ts`, and deleted deprecated `ExportWavResult` from `tauri-commands.ts`.
   - Restricted direct `__TAURI__` property access across the entire `ui/` codebase in `ui/.oxlintrc.json` (exempting only `src/tauri.ts`).
+
+### Round 5 — UI HTML Sink Reduction & Allowlist Tightening
+- **Changes**:
+  - Replaced raw HTML sinks (`innerHTML`, `insertAdjacentHTML`) with standard DOM APIs (`replaceChildren`, `createElement`, `createElementNS`, `new Option`) across `app.ts`, `boot.ts`, `file-menu-button.ts`, `ai-tool-row.ts`, `logs-modal.ts`, `preferences.ts`, `midi-lab.ts`, and `history-modal.ts`.
+  - Removed 9 files (`html.ts` + the 8 migrated modules, >4,100 LOC) from `.oxlintrc.json`'s HTML-sink exemption list (24 → 15 files).

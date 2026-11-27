@@ -50,8 +50,7 @@ class FileMenuButton {
         void diag('info', 'file-menu', 'opened');
 
         const items = await this.buildTopLevel();
-        this.popover.innerHTML = '';
-        this.popover.appendChild(this.renderList(items, 'top'));
+        this.popover.replaceChildren(this.renderList(items, 'top'));
         this.popover.hidden = false;
         this.btn.setAttribute('aria-expanded', 'true');
 

@@ -78,18 +78,30 @@ class HistoryModal {
     private renderList(): void {
         if (!this.listEl) return;
         if (this.snapshots.length === 0) {
-            this.listEl.innerHTML = '<div class="history-empty">No snapshots yet. Save the file to start a history.</div>';
+            const empty = document.createElement('div');
+            empty.className = 'history-empty';
+            empty.textContent = 'No snapshots yet. Save the file to start a history.';
+            this.listEl.replaceChildren(empty);
             return;
         }
-        this.listEl.innerHTML = this.snapshots.map((s, idx) => {
-            const date = new Date(s.created_at_ms);
-            return `
-                <div class="history-row ${idx === this.activeIdx ? 'active' : ''}" data-idx="${idx}">
-                    <span class="history-row-time">${formatDate(date)}</span>
-                    <span class="history-row-size">${formatSize(s.size)}</span>
-                </div>
-            `;
-        }).join('');
+        this.listEl.replaceChildren(
+            ...this.snapshots.map((s, idx) => {
+                const row = document.createElement('div');
+                row.className = `history-row${idx === this.activeIdx ? ' active' : ''}`;
+                row.dataset.idx = String(idx);
+
+                const time = document.createElement('span');
+                time.className = 'history-row-time';
+                time.textContent = formatDate(new Date(s.created_at_ms));
+
+                const size = document.createElement('span');
+                size.className = 'history-row-size';
+                size.textContent = formatSize(s.size);
+
+                row.append(time, size);
+                return row;
+            }),
+        );
     }
 
     private async select(idx: number): Promise<void> {

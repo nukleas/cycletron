@@ -565,7 +565,7 @@ export class PreferencesModal {
             const devices = await navigator.mediaDevices.enumerateDevices();
             const outputs = devices.filter((d) => d.kind === 'audiooutput');
             const prevValue = this.audioOutput.value;
-            this.audioOutput.innerHTML = '<option value="">System default</option>';
+            this.audioOutput.replaceChildren(new Option('System default', ''));
             for (const d of outputs) {
                 const opt = document.createElement('option');
                 opt.value = d.deviceId;
@@ -583,7 +583,7 @@ export class PreferencesModal {
         try {
             const devices = await midiInput.listDevices();
             const prev = this.midiInputSelect.value || this.loaded?.midi_input?.device_id || '';
-            this.midiInputSelect.innerHTML = '<option value="">All inputs</option>';
+            this.midiInputSelect.replaceChildren(new Option('All inputs', ''));
             for (const dev of devices) {
                 const opt = document.createElement('option');
                 opt.value = dev.id;
@@ -594,7 +594,7 @@ export class PreferencesModal {
             this.midiInputSelect.disabled = false;
         } catch (e) {
             console.warn('[prefs] list MIDI devices failed:', e);
-            this.midiInputSelect.innerHTML = '<option value="">No MIDI devices</option>';
+            this.midiInputSelect.replaceChildren(new Option('No MIDI devices', ''));
             this.midiInputSelect.disabled = true;
         }
     }
@@ -633,7 +633,7 @@ export class PreferencesModal {
             sel.appendChild(group);
         };
 
-        sel.innerHTML = '';
+        sel.replaceChildren();
         addGroup('Synths', cat.synths ?? []);
         addGroup('Wavetables', cat.wavetables ?? []);
         addGroup('General MIDI', cat.gm_instruments ?? []);
@@ -657,7 +657,7 @@ export class PreferencesModal {
     private renderPads(): void {
         const container = this.midiPadsContainer;
         if (!container) return;
-        container.innerHTML = '';
+        container.replaceChildren();
         for (const action of PAD_ACTIONS) {
             const assignment = midiPads.assignmentFor(action.id);
             const row = document.createElement('div');

@@ -14,7 +14,6 @@
  */
 
 import {invoke, isTauri} from './tauri.js';
-import {escapeHtml} from './html.js';
 import {dismissibleModal} from './modal-utils.js';
 import {fileManager} from './file-manager.js';
 import {errorDialog, openPathDialog} from './dialog.js';
@@ -127,6 +126,18 @@ export class MidiLab {
         this.cleanup = null;
     }
 
+    private setTrackEmpty(text: string, detail?: string): void {
+        if (!this.trackListEl) return;
+        const empty = document.createElement('div');
+        empty.className = 'midi-lab-track-empty';
+        if (detail !== undefined) {
+            empty.append(text, document.createElement('br'), detail);
+        } else {
+            empty.textContent = text;
+        }
+        this.trackListEl.replaceChildren(empty);
+    }
+
     private reset(): void {
         this.currentPath = null;
         this.meta = null;
@@ -134,12 +145,12 @@ export class MidiLab {
         if (this.fileNameEl) this.fileNameEl.textContent = 'no file';
         if (this.metaEl) this.metaEl.textContent = '';
         this.clearAnalysis();
-        if (this.trackListEl) {
-            this.trackListEl.innerHTML = '<div class="midi-lab-track-empty">Select a .mid file to inspect tracks.</div>';
-        }
+        this.setTrackEmpty('Select a .mid file to inspect tracks.');
         if (this.previewEl) this.previewEl.textContent = '';
         if (this.previewHint) {
-            this.previewHint.innerHTML = 'Click <em>Preview</em> to generate.';
+            const em = document.createElement('em');
+            em.textContent = 'Preview';
+            this.previewHint.replaceChildren('Click ', em, ' to generate.');
         }
         this.updateButtonState();
     }
@@ -162,9 +173,7 @@ export class MidiLab {
         this.currentPath = path;
         if (this.fileNameEl) this.fileNameEl.textContent = basename(path);
         if (this.metaEl) this.metaEl.textContent = 'inspecting…';
-        if (this.trackListEl) {
-            this.trackListEl.innerHTML = '<div class="midi-lab-track-empty">Inspecting…</div>';
-        }
+        this.setTrackEmpty('Inspecting…');
         try {
             const meta = await invoke<MidiMetadata>('inspect_midi', {path});
             this.meta = meta;
@@ -176,9 +185,7 @@ export class MidiLab {
             this.meta = null;
             if (this.metaEl) this.metaEl.textContent = 'inspect failed';
             this.clearAnalysis();
-            if (this.trackListEl) {
-                this.trackListEl.innerHTML = `<div class="midi-lab-track-empty">Could not inspect:<br>${escapeHtml(String(e))}</div>`;
-            }
+            this.setTrackEmpty('Could not inspect:', String(e));
             this.updateButtonState();
         }
     }
@@ -221,13 +228,10 @@ export class MidiLab {
     private renderTracks(): void {
         if (!this.trackListEl || !this.meta) return;
         if (this.meta.tracks.length === 0) {
-            this.trackListEl.innerHTML = '<div class="midi-lab-track-empty">No tracks detected.</div>';
+            this.setTrackEmpty('No tracks detected.');
             return;
         }
-        this.trackListEl.innerHTML = '';
-        for (const track of this.meta.tracks) {
-            this.trackListEl.appendChild(this.makeTrackRow(track));
-        }
+        this.trackListEl.replaceChildren(...this.meta.tracks.map((track) => this.makeTrackRow(track)));
     }
 
     private makeTrackRow(track: MidiTrackInfo): HTMLElement {

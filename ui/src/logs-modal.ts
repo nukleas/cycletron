@@ -6,7 +6,6 @@
  */
 
 import {invoke, isTauri} from './tauri.js';
-import {escapeHtml} from './html.js';
 import {dismissibleModal} from './modal-utils.js';
 
 
@@ -70,11 +69,17 @@ class LogsModal {
             this.content.textContent = '(no entries yet)';
             return;
         }
-        this.content.innerHTML = entries.map((entry) => {
-            const ts = new Date(entry.ts_ms).toISOString().slice(11, 23); // HH:MM:SS.mmm
+        const frag = document.createDocumentFragment();
+        entries.forEach((entry, idx) => {
+            if (idx > 0) frag.appendChild(document.createTextNode('\n'));
+            const span = document.createElement('span');
             const cls = classForLevel(entry.level);
-            return `<span class="${cls}">${ts} ${entry.level.padEnd(5)} ${escapeHtml(entry.target)} - ${escapeHtml(entry.message)}</span>`;
-        }).join('\n');
+            if (cls) span.className = cls;
+            const ts = new Date(entry.ts_ms).toISOString().slice(11, 23); // HH:MM:SS.mmm
+            span.textContent = `${ts} ${entry.level.padEnd(5)} ${entry.target} - ${entry.message}`;
+            frag.appendChild(span);
+        });
+        this.content.replaceChildren(frag);
         // Scroll to bottom (most recent).
         this.content.scrollTop = this.content.scrollHeight;
     }

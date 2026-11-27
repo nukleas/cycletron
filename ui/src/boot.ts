@@ -375,7 +375,7 @@ async function restoreIfAny(): Promise<void> {
         const msgsEl = document.getElementById('aiMessages');
         if (msgsEl && snap.messages.length > 0) {
             document.dispatchEvent(new Event('session:restored'));
-            msgsEl.innerHTML = '';
+            msgsEl.replaceChildren();
             for (const m of snap.messages) {
                 const div = document.createElement('div');
                 div.className = `ai-msg ai-msg-${m.role}`;

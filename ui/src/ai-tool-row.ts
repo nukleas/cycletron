@@ -8,6 +8,14 @@
 
 import type {ToolOutcome, ToolTrace} from './types/tauri-commands.js';
 
+function makeSpan(className: string, text = '', hidden = false): HTMLSpanElement {
+    const el = document.createElement('span');
+    el.className = className;
+    if (text) el.textContent = text;
+    if (hidden) el.hidden = true;
+    return el;
+}
+
 /** Open a pending row for a tool the model just called. */
 export function createToolRow(id: string, name: string, input: unknown): HTMLDetailsElement {
     const row = document.createElement('details');
@@ -15,14 +23,13 @@ export function createToolRow(id: string, name: string, input: unknown): HTMLDet
     row.dataset.toolId = id;
 
     const head = document.createElement('summary');
-    head.innerHTML =
-        '<span class="ai-tool-glyph">\u2026</span>' +
-        '<span class="ai-tool-name"></span>' +
-        '<span class="ai-tool-summary"></span>' +
-        '<span class="ai-tool-cat" hidden></span>' +
-        '<span class="ai-tool-ms"></span>';
-    head.querySelector('.ai-tool-name')!.textContent = name;
-    head.querySelector('.ai-tool-summary')!.textContent = 'running';
+    head.append(
+        makeSpan('ai-tool-glyph', '\u2026'),
+        makeSpan('ai-tool-name', name),
+        makeSpan('ai-tool-summary', 'running'),
+        makeSpan('ai-tool-cat', '', true),
+        makeSpan('ai-tool-ms'),
+    );
     row.appendChild(head);
 
     const inputEl = document.createElement('pre');

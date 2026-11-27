@@ -38,20 +38,52 @@ const SKIP_CYCLES = 5;
 
 type TransportIcon = 'play' | 'pause' | 'restart';
 
-const TRANSPORT_ICONS: Record<TransportIcon, string> = {
-    play: '<svg class="btn-icon" width="12" height="12" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><polygon points="7,4 21,12 7,20"/></svg>',
-    pause: '<svg class="btn-icon" width="12" height="12" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6" y="5" width="4" height="14"/><rect x="14" y="5" width="4" height="14"/></svg>',
-    restart: '<svg class="btn-icon" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>',
-};
+const SVG_NS = 'http://www.w3.org/2000/svg';
+
+function buildTransportSvg(icon: TransportIcon): SVGSVGElement {
+    const svg = document.createElementNS(SVG_NS, 'svg');
+    svg.setAttribute('class', 'btn-icon');
+    svg.setAttribute('width', '12');
+    svg.setAttribute('height', '12');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('aria-hidden', 'true');
+    if (icon === 'play') {
+        svg.setAttribute('fill', 'currentColor');
+        const poly = document.createElementNS(SVG_NS, 'polygon');
+        poly.setAttribute('points', '7,4 21,12 7,20');
+        svg.appendChild(poly);
+    } else if (icon === 'pause') {
+        svg.setAttribute('fill', 'currentColor');
+        for (const x of ['6', '14']) {
+            const rect = document.createElementNS(SVG_NS, 'rect');
+            rect.setAttribute('x', x);
+            rect.setAttribute('y', '5');
+            rect.setAttribute('width', '4');
+            rect.setAttribute('height', '14');
+            svg.appendChild(rect);
+        }
+    } else {
+        svg.setAttribute('fill', 'none');
+        svg.setAttribute('stroke', 'currentColor');
+        svg.setAttribute('stroke-width', '2');
+        svg.setAttribute('stroke-linecap', 'round');
+        svg.setAttribute('stroke-linejoin', 'round');
+        const poly = document.createElementNS(SVG_NS, 'polyline');
+        poly.setAttribute('points', '23 4 23 10 17 10');
+        const path = document.createElementNS(SVG_NS, 'path');
+        path.setAttribute('d', 'M20.49 15a9 9 0 1 1-2.12-9.36L23 10');
+        svg.append(poly, path);
+    }
+    return svg;
+}
 
 /** Rebuild the transport button as SVG + label so Linux never paints color emoji. */
 function setTransportLabel(btn: HTMLButtonElement, text: string, icon?: TransportIcon): void {
-    btn.replaceChildren();
-    if (icon) btn.insertAdjacentHTML('afterbegin', TRANSPORT_ICONS[icon]);
     const span = document.createElement('span');
     span.className = 'btn-text';
     span.textContent = text;
-    btn.appendChild(span);
+    if (icon) btn.replaceChildren(buildTransportSvg(icon), span);
+    else btn.replaceChildren(span);
 }
 
 /** An optional numeric browser property, or 0 when the engine doesn't implement it.
