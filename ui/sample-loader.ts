@@ -126,7 +126,7 @@ interface WafZone {
 /**
  * Linear-scan parser for a WebAudioFont `.js` file's `zones` array. Avoids regex
  * backtracking over the multi-MB base64 sample strings. Ported from strudel-rs
- * www/wasm-repl.
+ * www/strudio/sample-loader.ts.
  */
 function parseWafJs(js: string): WafZone[] {
     const zones: WafZone[] = [];
