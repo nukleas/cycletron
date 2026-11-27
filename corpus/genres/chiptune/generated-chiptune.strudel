@@ -2,8 +2,8 @@
 setbpm(130);
 
 stack(
-  s("bd ~ ~ ~ ~ ~ ~ ~ bd ~ ~ ~ ~ ~ ~ ~, ~ ~ ~ ~ sd ~ ~ ~ ~ ~ ~ ~ sd ~ ~ ~, hh*16").gain(0.59).crush(6),
-  note("c2 ~ c3 ~ c2 ~ c3 ~").s("square").release(0.15).gain(0.31).crush(7),
-  note("<[c3, e3, g3] [g3, b3, d4] [a3, c4, e4] [f3, a3, c4]>").s("pulse").struct("~ 1 ~ 1").release(0.15).gain(0.22).crush(7).pan(0.42),
-  note("c4 e4 g4 e4").s("square").release(0.15).crush(7).gain(0.24).pan(0.62)
+  s("bd ~ ~ ~ ~ ~ ~ ~ bd ~ ~ ~ ~ ~ ~ ~, ~ ~ ~ ~ sd ~ ~ ~ ~ ~ ~ ~ sd ~ ~ ~, hh*16").gain(0.7).crush(6),
+  note("c2 ~ c3 ~ c2 ~ c3 ~").s("square").release(0.15).gain(0.37).crush(7),
+  note("<[c3, e3, g3] [g3, b3, d4] [a3, c4, e4] [f3, a3, c4]>").struct("~ 1 ~ 1").s("pulse").release(0.15).gain(0.26).crush(7).pan(0.42),
+  note("c4 e4 g4 e4").s("square").release(0.15).crush(7).gain(0.28).pan(0.62)
 )

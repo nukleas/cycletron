@@ -795,7 +795,7 @@ genre-appropriate swing for you.)
 like an exercise. Prefer 7ths, a stab rhythm, or a moving top note:
 
 ```
-chord("<Cm7 Fm7 Bb7 Ebmaj7>").voicing().s("gm_epiano1").struct("~ 1 ~ 1")
+chord("<Cm7 Fm7 Bb7 Ebmaj7>").voicing().struct("~ 1 ~ 1").s("gm_epiano1")
 ```
 
 **Mix & masking — make every voice audible.** A mix fails two ways. Too loud:

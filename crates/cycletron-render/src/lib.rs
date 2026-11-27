@@ -444,4 +444,16 @@ mod tests {
             }
         }
     }
+    /// `.struct()` drops every control set before it, so a mask placed after
+    /// `.s()` renders the same generic tone whatever the voice. The mask must
+    /// come first; this pins that the generator's order keeps the voice.
+    #[test]
+    fn struct_before_s_keeps_the_voice() {
+        let pcm = |s: &str| {
+            mono_of(&format!(
+                r#"note("c3 e3 g3 b3").struct("1 ~ 1 ~").s("{s}")"#
+            ))
+        };
+        assert_ne!(pcm("sawtooth"), pcm("gm_trumpet"));
+    }
 }

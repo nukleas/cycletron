@@ -2,7 +2,7 @@
 setbpm(174);
 
 stack(
-  s("bd ~ ~ ~ ~ ~ ~ ~ ~ ~ bd ~ ~ ~ ~ ~, ~ ~ ~ ~ sd ~ ~ ~ ~ ~ ~ ~ sd ~ ~ ~, hh*16").gain(0.73).every(4, x => x.fast(2)),
-  note("c1 ~ ~ a#1 ~ ~ c2 ~").s("supersaw").lpf(700).resonance(9).gain(0.39),
-  note("<[c3, d#3, g3, a#3] [g#3, c4, d#4, g4] [d#3, g3, a#3, d4] [a#3, d4, f4, g#4]>").s("sawtooth").struct("~ 1").release(0.18).lpf(1500).gain(0.27).room(0.3)
+  s("bd ~ ~ ~ ~ ~ ~ ~ ~ ~ bd ~ ~ ~ ~ ~, ~ ~ ~ ~ sd ~ ~ ~ ~ ~ ~ ~ sd ~ ~ ~, hh*16").gain(0.92).every(4, x => x.fast(2)),
+  note("c1 ~ ~ a#1 ~ ~ c2 ~").s("supersaw").lpf(700).resonance(9).gain(0.5),
+  note("<[c3, d#3, g3, a#3] [g#3, c4, d#4, g4] [d#3, g3, a#3, d4] [a#3, d4, f4, g#4]>").struct("~ 1").s("sawtooth").release(0.18).lpf(1500).gain(0.34).room(0.3)
 )

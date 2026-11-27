@@ -2,8 +2,8 @@
 setbpm(150);
 
 stack(
-  s("bd ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~, ~ ~ ~ ~ ~ ~ ~ ~ sd ~ ~ ~ ~ ~ ~ ~, hh ~ hh ~ hh ~ hh ~ hh ~ hh ~ hh ~ hh ~, ~ ~ ~ ~ ~ ~ ~ hh*3 ~ ~ ~ ~ ~ ~ ~ hh*4").bank("RolandTR808").gain(0.59),
-  note("d1 ~ ~ ~ ~ ~ ~ ~ ~ ~ d1 ~ ~ ~ ~ ~").s("sine").attack(0.02).release(0.6).gain(0.36),
-  note("<[d3, f#3, a3, c#4] [a3, c#4, e4, g4] [b3, d4, f#4, a4] [g3, b3, d4, f#4]>").s("supersaw").struct("~ 1 1 ~").release(0.25).lpf(2600).gain(0.25).room(0.45).pan(0.42),
-  note("<[d5 ~ f#5 ~ c#5 ~ a4 ~] [d5 ~ f#5 ~ c#5 ~ a4 ~] [f#5 ~ a5 ~ e5 ~ c#5 ~] [a4 ~ a4 ~ d5 ~ d5 ~]>").s("wt_lead").delay(0.3).room(0.4).gain(0.21).pan(0.62)
+  s("bd ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~, ~ ~ ~ ~ ~ ~ ~ ~ sd ~ ~ ~ ~ ~ ~ ~, hh ~ hh ~ hh ~ hh ~ hh ~ hh ~ hh ~ hh ~, ~ ~ ~ ~ ~ ~ ~ hh*3 ~ ~ ~ ~ ~ ~ ~ hh*4").bank("RolandTR808").gain(0.82),
+  note("d1 ~ ~ ~ ~ ~ ~ ~ ~ ~ d1 ~ ~ ~ ~ ~").s("sine").attack(0.02).release(0.6).gain(0.5),
+  note("<[d3, f#3, a3, c#4] [a3, c#4, e4, g4] [b3, d4, f#4, a4] [g3, b3, d4, f#4]>").struct("~ 1 1 ~").s("supersaw").release(0.25).lpf(2600).gain(0.35).room(0.45).pan(0.42),
+  note("<[d5 ~ f#5 ~ c#5 ~ a4 ~] [d5 ~ f#5 ~ c#5 ~ a4 ~] [f#5 ~ a5 ~ e5 ~ c#5 ~] [a4 ~ a4 ~ d5 ~ d5 ~]>").s("wt_lead").delay(0.3).room(0.4).gain(0.29).pan(0.62)
 )

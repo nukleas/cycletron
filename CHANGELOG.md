@@ -5,6 +5,7 @@ Each release's notes, newest first. Add to `Unreleased` as changes land; `script
 ## Unreleased
 
 ### Genres
+- **Generated chord layers play their own voice.** The generator wrote `.s(voice).struct(mask)`, and `struct` drops every control set before it, so 45 of 65 genres played their chords on a generic tone whatever the spec chose. The mask now comes first. `generate_pattern` and the Genres demos pick this up, as do the `big-beat` recipe and the system prompt's chord example.
 - **Generated genre pieces use real drum machines.** House, techno and trance play on the TR-909, trap, phonk and footwork on the TR-808, synth-pop, new wave, italo disco, synthwave and darksynth on the LinnDrum, and nu-disco on the TR-707. Every other genre keeps the default sampled kit. The starter-library demos under Genres are regenerated to match.
 - **The double-time drum fill is no longer on every genre.** It plays every fourth bar only in drum and bass, breaks, IDM and pop-punk, where a drummer would fill. Four-on-the-floor, half-time, dub and ambient pieces keep a steady kit.
 - **`genre_recipe` covers only hand-written recipes.** The 51 generated one-fragment recipes are gone. Asking for another genre points the assistant at `generate_pattern`, which still composes all of them.

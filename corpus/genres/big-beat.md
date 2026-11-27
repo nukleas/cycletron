@@ -76,6 +76,6 @@ setbpm(128);
 stack(
   s("bd ~ ~ bd ~ ~ bd ~, ~ ~ sd ~ ~ sd ~ sd, hh*8").gain(0.75).dist(0.14),
   note("e2 ~ e3 ~ e2 e3 ~ e2").s("sawtooth").lpf(850).resonance(6).gain(0.4),
-  note("<e3 g3 b3 e4>").s("supersaw").struct("1 ~ ~ 1 ~ ~ 1 ~").decay(0.14).sustain(0).lpf(2400).dist(0.22).gain(0.35).room(0.18)
+  note("<e3 g3 b3 e4>").struct("1 ~ ~ 1 ~ ~ 1 ~").s("supersaw").decay(0.14).sustain(0).lpf(2400).dist(0.22).gain(0.35).room(0.18)
 )
 ```

@@ -418,7 +418,9 @@ pub fn compose_from_spec(genre: &GenreSpec, seed: u64) -> Result<Piece, String> 
         };
         parts.push(Part {
             src: chord_prog(&scale, degrees, *octave, *voicing).as_note(),
-            chain: format!(".s(\"{sound}\"){struct_chain}{fx}"),
+            // `.struct()` drops every control set before it, `.s()` included,
+            // so the mask must come first or the voice plays a generic tone.
+            chain: format!("{struct_chain}.s(\"{sound}\"){fx}"),
         });
     }
 
@@ -551,6 +553,22 @@ mod tests {
             note_line.matches("] [").count() >= 2,
             "lead not 4 bars: {note_line}"
         );
+    }
+
+    #[test]
+    fn struct_masks_come_before_the_voice_in_every_genre() {
+        // `.struct()` drops every control set before it, `.s()` included — a
+        // chord layer written `.s(x).struct(m)` plays a generic tone.
+        for (name, piece) in all(7) {
+            let doc = piece.unwrap().to_strudel();
+            for line in doc.lines().filter(|l| l.contains(".struct(")) {
+                let (st, voice) = (line.find(".struct("), line.find(".s(\""));
+                assert!(
+                    voice.is_none_or(|v| st.unwrap() < v),
+                    "{name}: .s() before .struct() in {line}"
+                );
+            }
+        }
     }
 
     #[test]
