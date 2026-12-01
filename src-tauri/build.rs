@@ -6,6 +6,7 @@
 // invoke handler via capability permissions.
 const COMMANDS: &[&str] = &[
     "send_message",
+    "cancel_message",
     "updater_install_kind",
     "relaunch_app",
     "inspect_pattern",

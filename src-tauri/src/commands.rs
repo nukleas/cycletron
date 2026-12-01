@@ -27,6 +27,7 @@ pub async fn send_message(
         return Err("the AI is still answering the previous message".to_string());
     }
     let _running = RunGuard(&state.agent_running);
+    state.reset_agent_cancel();
 
     {
         let mut session = state.session.lock();
@@ -73,13 +74,23 @@ pub async fn send_message(
 
     let handle = app_handle.clone();
     let forwarder = tokio::spawn(async move {
+        let mut streamed_text = String::new();
         while let Some(event) = event_rx.recv().await {
+            if let cycletron_agent::types::AgentEvent::TextDelta { text } = &event {
+                streamed_text.push_str(text);
+            }
             let _ = handle.emit("agent-event", &event);
         }
+        streamed_text
     });
 
-    let turn = agent_loop::run_agent_loop(client.as_ref(), &messages, &state, event_tx).await;
-    let _ = forwarder.await;
+    let mut turn = agent_loop::run_agent_loop(client.as_ref(), &messages, &state, event_tx).await;
+    if let Ok(streamed_text) = forwarder.await
+        && matches!(turn.end, agent_loop::TurnEnd::Cancelled)
+        && streamed_text.len() > turn.text.len()
+    {
+        turn.text = streamed_text;
+    }
 
     let notice = turn.end.notice();
     {
@@ -97,6 +108,12 @@ pub async fn send_message(
         text: turn.text,
         notice,
     })
+}
+
+/// Stop an in-flight AI turn. Returns `true` if a turn was running.
+#[tauri::command]
+pub fn cancel_message(state: State<'_, AppState>) -> bool {
+    state.cancel_agent()
 }
 
 /// What `send_message` hands back: the assistant text, and a line to show
@@ -598,8 +615,19 @@ pub fn save_midi_to_library(
     } else {
         format!("{base}.strudel")
     };
+    let mut comps = std::path::Path::new(&with_ext).components();
+    let is_single_name = matches!(comps.next(), Some(std::path::Component::Normal(_)))
+        && comps.next().is_none()
+        && !with_ext.contains('/')
+        && !with_ext.contains('\\');
+    if !is_single_name {
+        return Err(format!("invalid file name: {with_ext:?}"));
+    }
 
     let mut target = dir.join(&with_ext);
+    if !library::within(&dir, &target) {
+        return Err("target file is outside the library".into());
+    }
     // Refuse silent overwrite — bump a numeric suffix instead.
     let mut suffix = 1u32;
     while target.exists() {
@@ -615,6 +643,9 @@ pub fn save_midi_to_library(
             .unwrap_or("strudel");
         target = dir.join(format!("{stem}-{suffix}.{ext}"));
         suffix += 1;
+    }
+    if !library::within(&dir, &target) {
+        return Err("target file is outside the library".into());
     }
 
     files::write_file(&target, &result.code, Some(result.bpm))
@@ -1441,8 +1472,13 @@ pub fn relaunch_app(app_handle: tauri::AppHandle) -> Result<(), String> {
     // app itself — but keep a best-effort fallback.
     #[cfg(target_os = "windows")]
     let spawned = std::process::Command::new("cmd")
-        .args(["/C", "ping -n 2 127.0.0.1 >nul & start \"\" "])
-        .arg(installed)
+        .args([
+            "/C",
+            &format!(
+                r#"ping -n 2 127.0.0.1 >nul & start "" "{}""#,
+                installed.display()
+            ),
+        ])
         .spawn();
 
     spawned.map_err(|e| format!("failed to spawn relauncher: {e}"))?;

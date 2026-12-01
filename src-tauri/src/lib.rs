@@ -322,6 +322,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::send_message,
+            commands::cancel_message,
             commands::updater_install_kind,
             commands::relaunch_app,
             commands::inspect_pattern,

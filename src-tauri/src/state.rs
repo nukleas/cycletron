@@ -75,6 +75,8 @@ pub struct AppState {
     /// True while `send_message` is running the agent loop. A second send is
     /// refused, and so is clearing the session under the run.
     pub agent_running: std::sync::atomic::AtomicBool,
+    /// Cancellation channel for the active `send_message` turn.
+    pub agent_cancel: tokio::sync::watch::Sender<bool>,
 }
 
 /// Agent write-path state that survives across tool calls within (and between)
@@ -180,6 +182,7 @@ impl AppState {
             agent_client: Mutex::new(None),
             recents: Mutex::new(Recents::new()),
             library: Mutex::new(LibrarySettings {
+                schema_version: crate::library::LIBRARY_SCHEMA_VERSION,
                 root: PathBuf::new(),
             }),
             user_settings: Mutex::new(UserSettings::default()),
@@ -193,6 +196,27 @@ impl AppState {
             agent_write: Mutex::new(AgentWriteState::default()),
             agent_policy: Mutex::new(AgentPolicy::default()),
             agent_running: std::sync::atomic::AtomicBool::new(false),
+            agent_cancel: tokio::sync::watch::channel(false).0,
+        }
+    }
+
+    /// Clear any previous cancellation flag at the start of a new turn.
+    pub fn reset_agent_cancel(&self) {
+        let _ = self.agent_cancel.send_replace(false);
+    }
+
+    /// Subscribe to cancellation for the current agent turn.
+    pub fn subscribe_agent_cancel(&self) -> tokio::sync::watch::Receiver<bool> {
+        self.agent_cancel.subscribe()
+    }
+
+    /// Signal the running agent turn to stop. Returns `true` if a turn was running.
+    pub fn cancel_agent(&self) -> bool {
+        if self.agent_running.load(std::sync::atomic::Ordering::SeqCst) {
+            let _ = self.agent_cancel.send_replace(true);
+            true
+        } else {
+            false
         }
     }
 

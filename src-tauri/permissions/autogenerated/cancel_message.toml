@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-cancel-message"
+description = "Enables the cancel_message command without any pre-configured scope."
+commands.allow = ["cancel_message"]
+
+[[permission]]
+identifier = "deny-cancel-message"
+description = "Denies the cancel_message command without any pre-configured scope."
+commands.deny = ["cancel_message"]

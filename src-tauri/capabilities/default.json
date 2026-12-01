@@ -29,6 +29,7 @@
     "notification:default",
     "store:default",
     "allow-send-message",
+    "allow-cancel-message",
     "allow-updater-install-kind",
     "allow-relaunch-app",
     "allow-inspect-pattern",

@@ -109,6 +109,7 @@ async function wireAiChat() {
     const messagesEl = document.getElementById('aiMessages')!;
     const form = document.getElementById('aiForm') as HTMLFormElement;
     const input = document.getElementById('aiInput') as HTMLInputElement;
+    const submitBtn = form.querySelector('button')!;
     const clearBtn = document.getElementById('aiClear')!;
     const quickPromptsEl = document.getElementById('aiQuickPrompts')!;
 
@@ -145,13 +146,31 @@ async function wireAiChat() {
     function setProcessing(busy: boolean) {
         isProcessing = busy;
         input.disabled = busy;
-        form.querySelector('button')!.disabled = busy;
+        submitBtn.disabled = false;
+        submitBtn.classList.toggle('is-stop', busy);
         // Clearing mid-request would drop the reply into a cleared session.
         (clearBtn as HTMLButtonElement).disabled = busy;
         if (busy) {
+            submitBtn.type = 'button';
+            submitBtn.textContent = 'Stop';
+            submitBtn.setAttribute('aria-label', 'Stop AI response');
             input.placeholder = 'Thinking...';
         } else {
+            submitBtn.type = 'submit';
+            submitBtn.textContent = 'Send';
+            submitBtn.removeAttribute('aria-label');
             input.placeholder = 'Describe the music you want...';
+        }
+    }
+
+    async function requestCancel() {
+        if (!isProcessing) return;
+        submitBtn.disabled = true;
+        submitBtn.textContent = 'Stopping…';
+        try {
+            await invoke<boolean>('cancel_message');
+        } catch (e) {
+            console.warn('[ai-bridge] cancel_message failed:', e);
         }
     }
 
@@ -235,10 +254,17 @@ async function wireAiChat() {
     chatNotice = (text) => void addMessage('system', text);
     clearBtn.addEventListener('click', () => void clearSession());
 
-    // --- Form Submit ---
+    // --- Form Submit & Stop ---
+
+    submitBtn.addEventListener('click', (e) => {
+        if (!isProcessing) return;
+        e.preventDefault();
+        void requestCancel();
+    });
 
     form.addEventListener('submit', async (e) => {
         e.preventDefault();
+        if (isProcessing) return;
         await submitMessage(input.value.trim());
     });
 
@@ -311,6 +337,40 @@ async function wireAiChat() {
 
     // --- Bridge: Inject code into WASM REPL ---
 
+    function addUndoableNotice(label: string) {
+        const div = document.createElement('div');
+        div.className = 'ai-msg ai-msg-system ai-msg-with-action';
+        const span = document.createElement('span');
+        span.textContent = label;
+        const undoBtn = document.createElement('button');
+        undoBtn.type = 'button';
+        undoBtn.className = 'ai-undo-btn';
+        undoBtn.textContent = 'Undo';
+        undoBtn.addEventListener('click', async () => {
+            undoBtn.disabled = true;
+            try {
+                const prev = await invoke<string | null>('session_undo');
+                if (prev != null) {
+                    const app = getApp();
+                    if (typeof app?.replaceCodeAndPlay === 'function') {
+                        await app.replaceCodeAndPlay(prev);
+                    } else if (app?.editor) {
+                        app.editor.setCode(prev);
+                    }
+                    undoBtn.textContent = 'Reverted';
+                } else {
+                    undoBtn.textContent = 'Nothing to undo';
+                }
+            } catch (err) {
+                console.warn('[ai-bridge] session_undo failed:', err);
+                undoBtn.disabled = false;
+            }
+        });
+        div.append(span, undoBtn);
+        messagesEl.appendChild(div);
+        messagesEl.scrollTop = messagesEl.scrollHeight;
+    }
+
     async function injectCodeAndPlay(code: string) {
         const app = getApp();
         if (!app) {
@@ -321,7 +381,7 @@ async function wireAiChat() {
         try {
             if (!app.isInitialized) {
                 if (app.editor) app.editor.setCode(code);
-                addMessage('system', '\u{270F} Code ready \u2014 press Play (Ctrl+Enter)');
+                addUndoableNotice('\u{270F} Code ready \u2014 press Play (Ctrl+Enter)');
                 return;
             }
 
@@ -333,9 +393,9 @@ async function wireAiChat() {
             }
 
             if (app.playbackState === 1) {
-                addMessage('system', '\u{25B6} Pattern updated');
+                addUndoableNotice('\u{25B6} Pattern updated');
             } else {
-                addMessage('system', '\u{270F} Code ready \u2014 press Play (Ctrl+Enter)');
+                addUndoableNotice('\u{270F} Code ready \u2014 press Play (Ctrl+Enter)');
             }
         } catch (e: any) {
             console.error('[ai-bridge] injectCodeAndPlay error:', e);
