@@ -224,6 +224,37 @@ jobs:
             exit 0
           }
 
+          # Check ARM first: Azure's signing data plane returns 403 (not 404) when
+          # a certificate profile does not exist yet, whereas ARM distinguishes
+          # missing profile (404 -> warn and build unsigned) from auth/RBAC errors.
+          $armToken = Invoke-RestMethod -Method Post `
+            -Uri "https://login.microsoftonline.com/$env:AZURE_TENANT_ID/oauth2/v2.0/token" `
+            -ContentType 'application/x-www-form-urlencoded' `
+            -Body @{
+              client_id     = $env:AZURE_CLIENT_ID
+              client_secret = $env:AZURE_CLIENT_SECRET
+              scope         = 'https://management.azure.com/.default'
+              grant_type    = 'client_credentials'
+            }
+          $headers = @{ Authorization = "Bearer $($armToken.access_token)" }
+          $profUri = 'https://management.azure.com/subscriptions/6f08f3f6-f299-4d25-a409-890221640821/resourceGroups/rg-codesigning/providers/Microsoft.CodeSigning/codeSigningAccounts/eas-codesigning/certificateProfiles/eas-public-trust?api-version=2024-02-05-preview'
+          try {
+            $prof = Invoke-RestMethod -Method Get -Uri $profUri -Headers $headers
+            if ($prof.properties.provisioningState -ne 'Succeeded') {
+              Write-Output "::warning::Certificate profile 'eas-public-trust' is in state '$($prof.properties.provisioningState)'; shipping unsigned Windows installer."
+              "args=" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+              exit 0
+            }
+          } catch {
+            $statusCode = if ($_.Exception.Response) { [int]$_.Exception.Response.StatusCode } else { 0 }
+            if ($statusCode -eq 404) {
+              Write-Output "::warning::Azure OAuth + RBAC authenticated, but certificate profile 'eas-public-trust' is not created yet; shipping unsigned Windows installer."
+              "args=" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+              exit 0
+            }
+            throw
+          }
+
           $signtool = Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe' -ErrorAction SilentlyContinue |
             Sort-Object FullName -Descending |
             Select-Object -First 1 -ExpandProperty FullName
@@ -242,25 +273,13 @@ jobs:
           $dir | Out-File -FilePath $env:GITHUB_PATH -Append
           & $cli --version
 
-          # Preflight sign a scratch copy before the Rust build so wrong credentials
-          # fail in seconds and a not-yet-created certificate profile falls back cleanly.
           $probe = Join-Path $env:RUNNER_TEMP 'cycletron-sign-probe.exe'
           Copy-Item "$env:SystemRoot\System32\whoami.exe" $probe -Force
-          $ErrorActionPreference = 'Continue'
-          $out = & $cli -e 'https://wus2.codesigning.azure.net' -a 'eas-codesigning' -c 'eas-public-trust' -d 'Cycletron' $probe 2>&1 | Out-String
-          $code = $LASTEXITCODE
-          $ErrorActionPreference = 'Stop'
-          Remove-Item $probe -Force -ErrorAction SilentlyContinue
-
-          if ($code -ne 0) {
-            if ($out -match 'CertificateProfileNotFound|404|not found') {
-              Write-Output "::warning::Azure OAuth authenticated against eas-codesigning, but certificate profile 'eas-public-trust' is not active yet; shipping unsigned Windows installer."
-              "args=" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
-              exit 0
-            }
-            Write-Host $out
-            throw "Windows signing preflight failed (exit $code)."
+          & $cli -e 'https://wus2.codesigning.azure.net' -a 'eas-codesigning' -c 'eas-public-trust' -d 'Cycletron' $probe
+          if ($LASTEXITCODE -ne 0) {
+            throw "Windows signing preflight failed (exit $LASTEXITCODE)."
           }
+          Remove-Item $probe -Force -ErrorAction SilentlyContinue
 
           $cfg = ($env:GITHUB_WORKSPACE -replace '\\', '/') + '/src-tauri/tauri.windows-signing.conf.json'
           "args=--config $cfg" | Out-File -FilePath $env:GITHUB_OUTPUT -Append

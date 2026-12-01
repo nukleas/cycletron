@@ -1,9 +1,8 @@
 name: Verify Windows Code Signing
 
 # Fast (~25s) on-demand smoke test for Azure Artifact Signing credentials,
-# RBAC, and the eas-public-trust certificate profile without running a 15-minute
-# Rust release build. Trigger via Actions -> Verify Windows Code Signing -> Run workflow,
-# or `gh workflow run verify-codesign.yml`.
+# RBAC on eas-codesigning, and the eas-public-trust certificate profile without
+# running a 15-minute Rust release build.
 on:
   workflow_dispatch:
 
@@ -17,7 +16,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: Verify Entra OAuth, artifact-signing-cli, and Authenticode signature
+      - name: Verify Entra OAuth, eas-codesigning RBAC, and Authenticode signing
         shell: pwsh
         env:
           AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
@@ -33,8 +32,8 @@ jobs:
             }
           }
 
-          Write-Host "1/4 Requesting Entra OAuth2 token for https://codesigning.azure.net/.default ..."
-          $tokenResp = Invoke-RestMethod -Method Post `
+          Write-Host "1/4 Verifying Entra OAuth2 tokens (data-plane + ARM) ..."
+          $signToken = Invoke-RestMethod -Method Post `
             -Uri "https://login.microsoftonline.com/$env:AZURE_TENANT_ID/oauth2/v2.0/token" `
             -ContentType 'application/x-www-form-urlencoded' `
             -Body @{
@@ -43,22 +42,53 @@ jobs:
               scope         = 'https://codesigning.azure.net/.default'
               grant_type    = 'client_credentials'
             }
-          if (-not $tokenResp.access_token) {
-            throw "Entra token endpoint returned no access_token."
+          $armToken = Invoke-RestMethod -Method Post `
+            -Uri "https://login.microsoftonline.com/$env:AZURE_TENANT_ID/oauth2/v2.0/token" `
+            -ContentType 'application/x-www-form-urlencoded' `
+            -Body @{
+              client_id     = $env:AZURE_CLIENT_ID
+              client_secret = $env:AZURE_CLIENT_SECRET
+              scope         = 'https://management.azure.com/.default'
+              grant_type    = 'client_credentials'
+            }
+          if (-not $signToken.access_token -or -not $armToken.access_token) {
+            throw "Entra token endpoint returned an empty access_token."
           }
-          Write-Host "    OAuth2 token acquired (expires_in=$($tokenResp.expires_in)s)."
+          Write-Host "    OAuth2 tokens acquired (expires_in=$($signToken.expires_in)s)."
 
-          Write-Host "2/4 Locating Windows SDK signtool.exe ..."
-          $signtool = Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe' -ErrorAction SilentlyContinue |
+          Write-Host "2/4 Verifying RBAC and account status on eas-codesigning ..."
+          $headers = @{ Authorization = "Bearer $($armToken.access_token)" }
+          $acctBase = 'https://management.azure.com/subscriptions/6f08f3f6-f299-4d25-a409-890221640821/resourceGroups/rg-codesigning/providers/Microsoft.CodeSigning/codeSigningAccounts/eas-codesigning'
+          $acct = Invoke-RestMethod -Method Get -Uri "$acctBase`?api-version=2024-02-05-preview" -Headers $headers
+          Write-Host "    Account: $($acct.name) | State: $($acct.properties.provisioningState) | URI: $($acct.properties.accountUri)"
+
+          Write-Host "3/4 Checking certificate profile 'eas-public-trust' ..."
+          $profileReady = $false
+          try {
+            $prof = Invoke-RestMethod -Method Get -Uri "$acctBase/certificateProfiles/eas-public-trust?api-version=2024-02-05-preview" -Headers $headers
+            Write-Host "    Profile: $($prof.name) | Status: $($prof.properties.status) | State: $($prof.properties.provisioningState)"
+            $profileReady = ($prof.properties.provisioningState -eq 'Succeeded')
+          } catch {
+            $statusCode = if ($_.Exception.Response) { [int]$_.Exception.Response.StatusCode } else { 0 }
+            if ($statusCode -eq 404) {
+              Write-Output "::warning::Entra OAuth + RBAC on eas-codesigning verified! Certificate profile 'eas-public-trust' is not created yet (complete Identity Validation in Azure Portal, then create Public Trust profile 'eas-public-trust')."
+              exit 0
+            }
+            throw
+          }
+
+          if (-not $profileReady) {
+            Write-Output "::warning::Certificate profile 'eas-public-trust' exists but is not yet in Succeeded state."
+            exit 0
+          }
+
+          Write-Host "4/4 Signing probe binary via artifact-signing-cli + verifying with signtool ..."
+          $signtool = Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe' |
             Sort-Object FullName -Descending |
             Select-Object -First 1 -ExpandProperty FullName
-          if (-not $signtool) {
-            throw "signtool.exe not found under Windows Kits\10\bin."
-          }
+          if (-not $signtool) { throw "signtool.exe not found." }
           $env:SIGNTOOL_PATH = $signtool
-          Write-Host "    Using $signtool"
 
-          Write-Host "3/4 Downloading artifact-signing-cli 0.11.0 ..."
           $dir = Join-Path $env:RUNNER_TEMP 'artifact-signing-cli'
           New-Item -ItemType Directory -Force -Path $dir | Out-Null
           $cli = Join-Path $dir 'artifact-signing-cli.exe'
@@ -67,25 +97,13 @@ jobs:
             -OutFile $cli
           & $cli --version
 
-          Write-Host "4/4 Signing probe binary via wus2.codesigning.azure.net / eas-codesigning / eas-public-trust ..."
           $probe = Join-Path $env:RUNNER_TEMP 'cycletron-sign-probe.exe'
           Copy-Item "$env:SystemRoot\System32\whoami.exe" $probe -Force
-
-          $ErrorActionPreference = 'Continue'
-          $output = & $cli -e 'https://wus2.codesigning.azure.net' -a 'eas-codesigning' -c 'eas-public-trust' -d 'Cycletron' $probe 2>&1 | Out-String
-          $code = $LASTEXITCODE
-          $ErrorActionPreference = 'Stop'
-          Write-Host $output
-
-          if ($code -ne 0) {
-            if ($output -match 'CertificateProfileNotFound|404|not found') {
-              Write-Warning "Entra OAuth + eas-codesigning credentials WORK, and only certificate profile 'eas-public-trust' is missing (complete Identity Validation in Azure Portal and create Public Trust profile 'eas-public-trust')."
-              exit 0
-            }
-            throw "artifact-signing-cli failed with exit code $code"
+          & $cli -e 'https://wus2.codesigning.azure.net' -a 'eas-codesigning' -c 'eas-public-trust' -d 'Cycletron' $probe
+          if ($LASTEXITCODE -ne 0) {
+            throw "artifact-signing-cli failed with exit code $LASTEXITCODE"
           }
 
-          Write-Host "Verifying Authenticode + timestamp signature with signtool ..."
           & $signtool verify /pa /v $probe
           if ($LASTEXITCODE -ne 0) {
             throw "signtool verify /pa failed on signed probe binary."
