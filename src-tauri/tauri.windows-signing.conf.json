@@ -1,0 +1,8 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "bundle": {
+    "windows": {
+      "signCommand": "artifact-signing-cli -e https://wus2.codesigning.azure.net -a eas-codesigning -c eas-public-trust -d Cycletron %1"
+    }
+  }
+}

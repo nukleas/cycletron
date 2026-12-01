@@ -23,7 +23,7 @@ env:
 # GitHub-hosted — no workflow edit needed if the home cluster is offline.
 jobs:
   ui:
-    name: UI typecheck + lint
+    name: UI typecheck + lint + test + build
     runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
     defaults:
       run:
@@ -42,11 +42,21 @@ jobs:
       - name: Typecheck app and viz-sdk
         # The real WASM types are committed under ui/pkg (built from the pinned
         # strudel-rs release), so tsc checks against the actual engine surface.
-        run: npx tsc --noEmit && npx tsc -p packages/viz-sdk/tsconfig.json --noEmit
+        run: npm run typecheck
       - name: Lint
         run: npm run lint
       - name: Unit and architecture tests
         run: npm test
+      - name: Production builds (desktop + web)
+        run: |
+          npm run build
+          npm run build:web
+      - name: Site script syntax check
+        working-directory: .
+        run: |
+          for f in site/build.mjs site/lib/*.mjs; do
+            node --check "$f"
+          done
 
   rust:
     name: Rust test + corpus-check

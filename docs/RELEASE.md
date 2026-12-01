@@ -49,12 +49,15 @@ and the AppImage's embedded zsync update info) skips prereleases.
 |----------|----------|---------|
 | macOS | universal `.dmg` + `.app` | Developer ID + notarized (app **and** dmg) |
 | Linux | `.AppImage`, `.deb` | unsigned (n/a) |
-| Windows | NSIS `.exe` | intentionally unsigned for alpha — SmartScreen "More info → Run anyway" |
+| Windows | NSIS `.exe` | Azure Artifact Signing (`eas-codesigning` / `eas-public-trust`) when active; unsigned fallback otherwise |
 
 macOS signing/notarization runs only for the maintainer: the signing
 certificate lives in a `release` environment restricted to `v*` tags, and the
-remaining Apple credentials are repo secrets. Forks without these secrets can
-still produce unsigned builds.
+remaining Apple credentials are repo secrets. Windows Authenticode signing uses
+Azure Artifact Signing via `src-tauri/tauri.windows-signing.conf.json` and
+`AZURE_CLIENT_ID` / `AZURE_TENANT_ID` / `AZURE_CLIENT_SECRET` repo secrets
+(smoke-testable in ~25 seconds via `gh workflow run verify-codesign.yml`). Forks
+without these secrets still produce unsigned builds.
 
 Nothing is public until the draft is reviewed on GitHub and **published**.
 

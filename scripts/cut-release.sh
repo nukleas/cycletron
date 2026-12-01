@@ -3,7 +3,9 @@
 #
 #   scripts/cut-release.sh [version]
 #
-# version defaults to the next alpha after the latest v* tag (0.1.0-alpha.26).
+# Without arguments, increments the numeric suffix of a prerelease tag
+# (-alpha.N, -beta.N, or -rc.N). Pass an explicit SemVer version to promote
+# tracks or ship a stable release (e.g. 0.9.0-beta.1, 1.0.0-rc.1, 1.0.0, 1.0.1).
 # Nothing is pushed; the script prints the push command, which starts the
 # release workflow. See docs/RELEASE.md.
 set -euo pipefail
@@ -15,11 +17,14 @@ die() { echo "cut-release: $*" >&2; exit 1; }
 latest=$(git tag --list 'v*' --sort=-v:refname | head -1)
 if [[ $# -ge 1 ]]; then
     version=${1#v}
-elif [[ $latest =~ ^v(.*-alpha\.)([0-9]+)$ ]]; then
-    version="${BASH_REMATCH[1]}$((BASH_REMATCH[2] + 1))"
+elif [[ $latest =~ ^v(.*-(alpha|beta|rc)\.)([0-9]+)$ ]]; then
+    version="${BASH_REMATCH[1]}$((BASH_REMATCH[3] + 1))"
 else
-    die "can't work out the next version from '$latest'; pass one"
+    die "can't infer next prerelease from '$latest'; pass an explicit version (e.g. 1.0.0 or 1.0.1)"
 fi
+
+[[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta|rc)\.[0-9]+)?$ ]] \
+    || die "invalid SemVer '$version' (expected X.Y.Z or X.Y.Z-{alpha,beta,rc}.N)"
 tag="v$version"
 
 [[ $(git branch --show-current) == master ]] || die "not on master"
@@ -44,8 +49,8 @@ if ! python3 .github/scripts/release-notes.py "$version" >/dev/null 2>&1; then
     die "no notes under Unreleased"
 fi
 
-if [[ $version =~ -alpha\.([0-9]+)$ ]]; then
-    title="Cycletron alpha ${BASH_REMATCH[1]}"
+if [[ $version =~ -(alpha|beta|rc)\.([0-9]+)$ ]]; then
+    title="Cycletron ${BASH_REMATCH[1]} ${BASH_REMATCH[2]}"
 else
     title="Cycletron $version"
 fi

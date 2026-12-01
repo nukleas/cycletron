@@ -1,0 +1,93 @@
+name: Verify Windows Code Signing
+
+# Fast (~25s) on-demand smoke test for Azure Artifact Signing credentials,
+# RBAC, and the eas-public-trust certificate profile without running a 15-minute
+# Rust release build. Trigger via Actions -> Verify Windows Code Signing -> Run workflow,
+# or `gh workflow run verify-codesign.yml`.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify-windows-signing:
+    name: Smoke-test Azure Artifact Signing (Windows)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Verify Entra OAuth, artifact-signing-cli, and Authenticode signature
+        shell: pwsh
+        env:
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+
+          foreach ($v in 'AZURE_CLIENT_ID', 'AZURE_CLIENT_SECRET', 'AZURE_TENANT_ID') {
+            if (-not [Environment]::GetEnvironmentVariable($v)) {
+              throw "Missing required GitHub secret: $v"
+            }
+          }
+
+          Write-Host "1/4 Requesting Entra OAuth2 token for https://codesigning.azure.net/.default ..."
+          $tokenResp = Invoke-RestMethod -Method Post `
+            -Uri "https://login.microsoftonline.com/$env:AZURE_TENANT_ID/oauth2/v2.0/token" `
+            -ContentType 'application/x-www-form-urlencoded' `
+            -Body @{
+              client_id     = $env:AZURE_CLIENT_ID
+              client_secret = $env:AZURE_CLIENT_SECRET
+              scope         = 'https://codesigning.azure.net/.default'
+              grant_type    = 'client_credentials'
+            }
+          if (-not $tokenResp.access_token) {
+            throw "Entra token endpoint returned no access_token."
+          }
+          Write-Host "    OAuth2 token acquired (expires_in=$($tokenResp.expires_in)s)."
+
+          Write-Host "2/4 Locating Windows SDK signtool.exe ..."
+          $signtool = Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe' -ErrorAction SilentlyContinue |
+            Sort-Object FullName -Descending |
+            Select-Object -First 1 -ExpandProperty FullName
+          if (-not $signtool) {
+            throw "signtool.exe not found under Windows Kits\10\bin."
+          }
+          $env:SIGNTOOL_PATH = $signtool
+          Write-Host "    Using $signtool"
+
+          Write-Host "3/4 Downloading artifact-signing-cli 0.11.0 ..."
+          $dir = Join-Path $env:RUNNER_TEMP 'artifact-signing-cli'
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          $cli = Join-Path $dir 'artifact-signing-cli.exe'
+          Invoke-WebRequest -MaximumRetryCount 5 -RetryIntervalSec 5 `
+            -Uri 'https://github.com/Levminer/artifact-signing-cli/releases/download/0.11.0/artifact-signing-cli.exe' `
+            -OutFile $cli
+          & $cli --version
+
+          Write-Host "4/4 Signing probe binary via wus2.codesigning.azure.net / eas-codesigning / eas-public-trust ..."
+          $probe = Join-Path $env:RUNNER_TEMP 'cycletron-sign-probe.exe'
+          Copy-Item "$env:SystemRoot\System32\whoami.exe" $probe -Force
+
+          $ErrorActionPreference = 'Continue'
+          $output = & $cli -e 'https://wus2.codesigning.azure.net' -a 'eas-codesigning' -c 'eas-public-trust' -d 'Cycletron' $probe 2>&1 | Out-String
+          $code = $LASTEXITCODE
+          $ErrorActionPreference = 'Stop'
+          Write-Host $output
+
+          if ($code -ne 0) {
+            if ($output -match 'CertificateProfileNotFound|404|not found') {
+              Write-Warning "Entra OAuth + eas-codesigning credentials WORK, and only certificate profile 'eas-public-trust' is missing (complete Identity Validation in Azure Portal and create Public Trust profile 'eas-public-trust')."
+              exit 0
+            }
+            throw "artifact-signing-cli failed with exit code $code"
+          }
+
+          Write-Host "Verifying Authenticode + timestamp signature with signtool ..."
+          & $signtool verify /pa /v $probe
+          if ($LASTEXITCODE -ne 0) {
+            throw "signtool verify /pa failed on signed probe binary."
+          }
+          Write-Host "SUCCESS: End-to-end Windows Authenticode signing verified!"

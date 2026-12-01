@@ -4,6 +4,20 @@ Each release's notes, newest first. Add to `Unreleased` as changes land; `script
 
 ## Unreleased
 
+### Editor
+- **Live dialect warnings with one-click repairs.** Silent `strudel-rs` pitfalls—out-of-range `.pan()`, bare `.scale()` mode names, `.vowel()` letters, `chord()` chains without `.voicing()`, and top-level commas inside `< >`—are underlined as you type, with hover actions to clamp, prefix, convert, or insert `.voicing()`.
+- **Number scrubbing.** `⌥↑` / `⌥↓` (`Alt+↑` / `Alt+↓` on Windows and Linux; hold `⇧` for fine steps) steps numeric literals under the cursor with musical increments tailored to gain, pan, filter cutoff, and tempo.
+- Shortcut badges adapt to the host platform (`⌘` on macOS, `Ctrl` on Windows and Linux), and light desktop themes render with matching light surfaces and contrast.
+
+### Assistant
+- **Stop and one-click Undo.** While a reply streams, the Send button becomes **Stop**, cancelling the in-flight request cleanly while keeping any streamed text and completed tool steps. Whenever a turn updates the pattern, its notice carries a one-click **Undo** button.
+- Fixed ChatGPT/Codex OAuth account-claim parsing, multibyte URL decoding, and lingering callback port binding after login completes.
+
+### Recording, CLI, and reliability
+- **Interrupted recording recovery.** On startup, Cycletron checks the last recording directory for orphaned `.part` files left by an unexpected exit and offers to finalize them into playable WAVs.
+- **Windows CLI console output.** `cycletron check`, `export`, `render`, and `help` attach to the parent PowerShell or Command Prompt terminal on Windows while preserving redirected stdout and stderr.
+- Hardened symlink containment across library, snapshot, and sample-pack paths, added `schema_version` envelopes to persisted settings and session files, and moved pack archive scanning off the async runtime.
+
 ### Genres
 - **Generated chord layers play their own voice.** The generator wrote `.s(voice).struct(mask)`, and `struct` drops every control set before it, so 45 of 65 genres played their chords on a generic tone whatever the spec chose. The mask now comes first. `generate_pattern` and the Genres demos pick this up, as do the `big-beat` recipe and the system prompt's chord example.
 - **Generated genre pieces use real drum machines.** House, techno and trance play on the TR-909, trap, phonk and footwork on the TR-808, synth-pop, new wave, italo disco, synthwave and darksynth on the LinnDrum, and nu-disco on the TR-707. Every other genre keeps the default sampled kit. The starter-library demos under Genres are regenerated to match.

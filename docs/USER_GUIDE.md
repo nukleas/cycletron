@@ -51,6 +51,7 @@ Shortcuts are written for macOS; on Windows and Linux, ⌘ is Ctrl.
 | Toggle AI panel | **⌘⇧A** |
 | Immersive visualizer / next mode | **⌘⇧V** / **⌘⇧]** |
 | Stage Mode (performance view) | **⌘⇧F** |
+| Scrub number under cursor (hold **⇧** for fine steps) | **⌥↑** / **⌥↓** |
 | Undo / Redo *pattern* (distinct from text undo) | **⌘⌥Z** / **⌘⌥⇧Z** |
 | Tempo ±1 | Playback menu or command palette |
 
@@ -72,6 +73,9 @@ library files, not just commands.
 - **⌘↩** evaluates the whole buffer and starts (or updates) playback.
 - While a pattern plays, each edit is evaluated about 100 ms after you stop typing and
   swapped in (on the next Q boundary, if launch quantization is set). There is no compile step.
+- Inline dialect warnings highlight common `strudel-rs` silent pitfalls (such as
+  out-of-range `.pan()`, bare `.scale()` modes, `.vowel()` letters, unvoiced
+  `chord()`, and top-level commas inside `< >`) with one-click repair actions on hover.
 - **File → Export Audio…** (`⌘⇧E`) offline-bakes WAV (and stems, when the
   pattern has multiple `$:` tracks) via the Rust DSP engine — faster than
   realtime. MP3 export requires `ffmpeg` on your PATH.
@@ -192,7 +196,9 @@ Save your own work alongside them in the library root (Preferences → Library).
 4. Describe musical intent in plain language. The model sees the current
    editor code automatically — you do not need to paste it.
 5. Prefer asking for small, hearable changes over "rewrite the whole track"
-   until you trust the loop.
+   until you trust the loop. While a reply streams, click **Stop** to cancel the
+   turn cleanly; whenever the assistant updates the pattern, a notice with a
+   one-click **Undo** button lets you revert immediately.
 6. To start fresh, use Edit → Clear Session (or the AI panel's **New** button).
 
 **Privacy:** prompts and pattern text go to the provider you chose. Keys stay
@@ -258,13 +264,14 @@ app data folder — see [SAMPLE_PACKS.md](./SAMPLE_PACKS.md).
 | Import a `.mid` / `.midi` file | File → Import MIDI… or drag onto the window |
 | MIDI Lab | conversion options, channel filter, drum banks |
 | Play-in capture | play a phrase on your controller; commit it to a `$:` track |
+| Live keyboard monitor | audition incoming notes live with built-in synths or `gm_*` soundfonts (Preferences → MIDI Input → Live keyboard monitor) |
 | CC mapping | map two CCs to gain and BPM (Preferences → MIDI Input) |
 | Pad bindings | map hardware pads/keys to actions — Play/Stop, Hush, Evaluate, Commit as loop, and more (Preferences → MIDI Input → Learn) |
 
-A connected keyboard is captured, not auditioned — incoming notes go to the
-monitor and the capture buffer as a `note(…)` line rather than making sound
-directly. Imported patterns land as `.strudel` in your library after you save
-them.
+Incoming notes always feed the MIDI monitor readout and the play-in capture
+buffer; enable **Live keyboard monitor** in Preferences → MIDI Input whenever
+you also want Cycletron to sound notes in realtime as you play your controller.
+Imported patterns land as `.strudel` in your library after you save them.
 
 ---
 
@@ -382,8 +389,9 @@ directly on a HiDPI display and want a 1:1 match.
 
 The app binary is also a command line tool. It is
 `/Applications/Cycletron.app/Contents/MacOS/cycletron` on macOS; on Linux the
-deb puts `cycletron` on your PATH, and the AppImage takes the same arguments.
-On Windows the commands run but print nothing yet (the exit code still tells).
+deb puts `cycletron` on your PATH, and the AppImage takes the same arguments; on
+Windows `cycletron.exe` attaches to PowerShell or Command Prompt for terminal
+output while preserving redirected stdout/stderr.
 
 ```sh
 cycletron render show.toml               # render a show file to a music video (docs/SHOW_FILES.md)

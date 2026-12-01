@@ -207,6 +207,64 @@ jobs:
           echo "Signing with: $SIGN_ID"
           echo "APPLE_SIGNING_IDENTITY=$SIGN_ID" >> "$GITHUB_ENV"
 
+      - name: Prepare Windows code signing
+        id: win-sign
+        if: matrix.platform == 'windows-latest'
+        shell: pwsh
+        env:
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+          if (-not $env:AZURE_CLIENT_ID -or -not $env:AZURE_CLIENT_SECRET -or -not $env:AZURE_TENANT_ID) {
+            Write-Output "::warning::AZURE_CLIENT_ID/SECRET/TENANT_ID not all set; Windows installer will be unsigned. See docs/RELEASE.md."
+            "args=" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+            exit 0
+          }
+
+          $signtool = Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe' -ErrorAction SilentlyContinue |
+            Sort-Object FullName -Descending |
+            Select-Object -First 1 -ExpandProperty FullName
+          if (-not $signtool) {
+            throw "signtool.exe not found under Windows Kits\10\bin."
+          }
+          "SIGNTOOL_PATH=$signtool" | Out-File -FilePath $env:GITHUB_ENV -Append
+          $env:SIGNTOOL_PATH = $signtool
+
+          $dir = Join-Path $env:RUNNER_TEMP 'artifact-signing-cli'
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          $cli = Join-Path $dir 'artifact-signing-cli.exe'
+          Invoke-WebRequest -MaximumRetryCount 5 -RetryIntervalSec 5 `
+            -Uri 'https://github.com/Levminer/artifact-signing-cli/releases/download/0.11.0/artifact-signing-cli.exe' `
+            -OutFile $cli
+          $dir | Out-File -FilePath $env:GITHUB_PATH -Append
+          & $cli --version
+
+          # Preflight sign a scratch copy before the Rust build so wrong credentials
+          # fail in seconds and a not-yet-created certificate profile falls back cleanly.
+          $probe = Join-Path $env:RUNNER_TEMP 'cycletron-sign-probe.exe'
+          Copy-Item "$env:SystemRoot\System32\whoami.exe" $probe -Force
+          $ErrorActionPreference = 'Continue'
+          $out = & $cli -e 'https://wus2.codesigning.azure.net' -a 'eas-codesigning' -c 'eas-public-trust' -d 'Cycletron' $probe 2>&1 | Out-String
+          $code = $LASTEXITCODE
+          $ErrorActionPreference = 'Stop'
+          Remove-Item $probe -Force -ErrorAction SilentlyContinue
+
+          if ($code -ne 0) {
+            if ($out -match 'CertificateProfileNotFound|404|not found') {
+              Write-Output "::warning::Azure OAuth authenticated against eas-codesigning, but certificate profile 'eas-public-trust' is not active yet; shipping unsigned Windows installer."
+              "args=" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+              exit 0
+            }
+            Write-Host $out
+            throw "Windows signing preflight failed (exit $code)."
+          }
+
+          $cfg = ($env:GITHUB_WORKSPACE -replace '\\', '/') + '/src-tauri/tauri.windows-signing.conf.json'
+          "args=--config $cfg" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
       - name: Build, sign, and upload to the draft release
         uses: tauri-apps/tauri-action@v1
         env:
@@ -219,6 +277,10 @@ jobs:
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          # Azure Artifact Signing (Windows only; read by artifact-signing-cli).
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
         with:
           # Upload into the draft made by create-release; tauri-action never
           # creates or looks up a release itself. The draft is not marked
@@ -227,7 +289,9 @@ jobs:
           # status is carried by the version string itself.
           releaseId: ${{ needs.create-release.outputs.release-id }}
           uploadUpdaterJson: true
-          args: ${{ matrix.args }}
+          updaterJsonPreferNsis: true
+          retryAttempts: 3
+          args: ${{ matrix.args }} ${{ steps.win-sign.outputs.args }}
 
       # Tauri notarizes the .app (used by the updater), but NOT the .dmg users
       # download — so notarize + staple the DMG and replace it on the release.
@@ -237,7 +301,7 @@ jobs:
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ secrets.RELEASE_TOKEN }}
         run: |
           # Workspace target dir is at the repo root (not src-tauri/target); find
           # the DMG wherever the bundler put it.
