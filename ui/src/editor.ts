@@ -18,17 +18,19 @@ import {javascript} from '@codemirror/lang-javascript';
 import {
     bracketMatching,
     foldGutter,
-    indentOnInput
+    indentOnInput,
+    syntaxTree
 } from '@codemirror/language';
 import {closeBrackets, closeBracketsKeymap, completionStatus, closeCompletion} from '@codemirror/autocomplete';
 import {highlightSelectionMatches, searchKeymap} from '@codemirror/search';
-import {lintGutter, setDiagnostics} from '@codemirror/lint';
+import {lintGutter, setDiagnostics, type Diagnostic} from '@codemirror/lint';
 import {strudelThemeExtension} from './theme.js';
 import {
     strudelAssistExtensions,
     isAssistEnabled,
     setAssistEnabledPref,
 } from './editor-completions.js';
+import {lintDialect, stepNumberAt} from './dialect-lint.js';
 
 // Default pattern to show
 const defaultCode = `// Strudel core runs in Rust/WASM; UI and scheduling are TypeScript
@@ -218,6 +220,9 @@ export class StrudelEditor {
     private readonly assistCompartment: Compartment;
 
     private _flashTimer: ReturnType<typeof setTimeout> | null;
+    private _lintTimer: ReturnType<typeof setTimeout> | null = null;
+    private _evalError: {from: number; to: number; message: string} | null = null;
+    private _assistSuspended = false;
 
     /** True after a full-document setCode until evaluate succeeds. */
     replaced = false;
@@ -248,6 +253,7 @@ export class StrudelEditor {
         this._flashTimer = null;
 
         this.view = this.createEditor();
+        this.refreshDiagnostics();
 
         // Small delay to ensure CM6 has performed its initial measure/render
         requestAnimationFrame(() => {
@@ -301,7 +307,23 @@ export class StrudelEditor {
                     this.onStop();
                     return true;
                 }
-            }
+            },
+            {
+                key: 'Alt-ArrowUp',
+                run: (view) => this.scrubNumber(view, 1, false),
+            },
+            {
+                key: 'Alt-ArrowDown',
+                run: (view) => this.scrubNumber(view, -1, false),
+            },
+            {
+                key: 'Alt-Shift-ArrowUp',
+                run: (view) => this.scrubNumber(view, 1, true),
+            },
+            {
+                key: 'Alt-Shift-ArrowDown',
+                run: (view) => this.scrubNumber(view, -1, true),
+            },
         ]);
 
         const state = EditorState.create({
@@ -361,7 +383,15 @@ export class StrudelEditor {
                 // Change listener
                 EditorView.updateListener.of((update) => {
                     if (update.docChanged) {
+                        if (this._evalError) {
+                            this._evalError = {
+                                from: update.changes.mapPos(this._evalError.from, 1),
+                                to: update.changes.mapPos(this._evalError.to, -1),
+                                message: this._evalError.message,
+                            };
+                        }
                         this.onChange(this.getCode());
+                        this.scheduleLint(180);
                     }
                     if (this.onSnapshot && (update.docChanged || update.selectionSet)) {
                         this.emitSnapshot(update.state);
@@ -400,24 +430,22 @@ export class StrudelEditor {
                 on ? strudelAssistExtensions() : []
             ),
         });
+        this.refreshDiagnostics();
     }
 
     /**
-     * Temporarily silence autocomplete and hover docs without touching the
-     * user's preference.
-     *
-     * Stage Mode occludes the editor with an opaque canvas, so CodeMirror's
-     * tooltips would render invisibly behind it while you type. Deliberately
-     * does *not* call setAssistEnabledPref — otherwise leaving the stage would
-     * strand autocomplete permanently off.
+     * Silence autocomplete and hover docs while an overlay (such as Stage Mode)
+     * covers the editor, without altering the user's saved preference.
      */
     suspendAssist(on: boolean): void {
+        this._assistSuspended = on;
         closeCompletion(this.view);
         this.view.dispatch({
             effects: this.assistCompartment.reconfigure(
                 on || !isAssistEnabled() ? [] : strudelAssistExtensions()
             ),
         });
+        this.refreshDiagnostics();
     }
 
     /** Push the current document to {@link onSnapshot} out of band. */
@@ -621,27 +649,93 @@ export class StrudelEditor {
         }, 500);
     }
 
-    /**
-     * Show a squiggly error underline from `from` to `to`, with a hover tooltip
-     * showing `message`. CM lint handles doc-change invalidation automatically.
-     */
-    setErrorDecoration(from: number, to: number, message: string): void {
-        const docLen = this.view.state.doc.length;
-        const clampedFrom = Math.max(0, Math.min(from, docLen - 1));
-        const clampedTo = Math.max(clampedFrom + 1, Math.min(to, docLen));
-        this.view.dispatch(setDiagnostics(this.view.state, [{
-            from: clampedFrom,
-            to: clampedTo,
-            severity: 'error',
-            message,
-        }]));
+    private scrubNumber(view: EditorView, delta: 1 | -1, fine: boolean): boolean {
+        const pos = view.state.selection.main.head;
+        const code = view.state.doc.toString();
+        const edit = stepNumberAt(code, pos, delta, fine, syntaxTree(view.state));
+        if (!edit) return false;
+        view.dispatch({
+            changes: {from: edit.from, to: edit.to, insert: edit.insert},
+            selection: {anchor: edit.from, head: edit.from + edit.insert.length},
+        });
+        return true;
+    }
+
+    private scheduleLint(delayMs: number): void {
+        if (this._lintTimer !== null) {
+            clearTimeout(this._lintTimer);
+        }
+        this._lintTimer = setTimeout(() => {
+            this._lintTimer = null;
+            if (!this.view.dom.isConnected) return;
+            this.refreshDiagnostics();
+        }, delayMs);
+    }
+
+    private refreshDiagnostics(): void {
+        const state = this.view.state;
+        const docLen = state.doc.length;
+        const diagnostics: Diagnostic[] = [];
+
+        if (this._evalError && docLen > 0) {
+            const clampedFrom = Math.max(0, Math.min(this._evalError.from, docLen - 1));
+            const clampedTo = Math.max(clampedFrom + 1, Math.min(this._evalError.to, docLen));
+            diagnostics.push({
+                from: clampedFrom,
+                to: clampedTo,
+                severity: 'error',
+                message: this._evalError.message,
+            });
+        }
+
+        if (!this._assistSuspended && isAssistEnabled() && docLen > 0) {
+            const code = state.doc.toString();
+            const warnings = lintDialect(code, syntaxTree(state));
+            for (const w of warnings) {
+                const from = Math.max(0, Math.min(w.from, docLen - 1));
+                const to = Math.max(from + 1, Math.min(w.to, docLen));
+                const repair = w.repair;
+                diagnostics.push({
+                    from,
+                    to,
+                    severity: 'warning',
+                    message: w.message,
+                    actions: repair
+                        ? [{
+                            name: repair.label,
+                            apply: (view) => {
+                                view.dispatch({
+                                    changes: {
+                                        from: repair.from,
+                                        to: repair.to,
+                                        insert: repair.insert,
+                                    },
+                                });
+                            },
+                        }]
+                        : undefined,
+                });
+            }
+        }
+
+        this.view.dispatch(setDiagnostics(state, diagnostics));
     }
 
     /**
-     * Remove the error squiggle and gutter marker.
+     * Show a squiggly error underline from `from` to `to`, with a hover tooltip
+     * showing `message`, alongside any active dialect warnings.
+     */
+    setErrorDecoration(from: number, to: number, message: string): void {
+        this._evalError = {from, to, message};
+        this.refreshDiagnostics();
+    }
+
+    /**
+     * Remove the eval error squiggle while preserving active dialect warnings.
      */
     clearErrorDecoration(): void {
-        this.view.dispatch(setDiagnostics(this.view.state, []));
+        this._evalError = null;
+        this.refreshDiagnostics();
     }
 
     /** Show the inline pattern readout as a panel docked at the editor bottom. */
@@ -662,6 +756,10 @@ export class StrudelEditor {
         if (this._flashTimer !== null) {
             clearTimeout(this._flashTimer);
             this._flashTimer = null;
+        }
+        if (this._lintTimer !== null) {
+            clearTimeout(this._lintTimer);
+            this._lintTimer = null;
         }
         this.view.destroy();
     }

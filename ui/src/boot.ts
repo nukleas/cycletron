@@ -58,6 +58,7 @@ document.addEventListener('DOMContentLoaded', () => {
     // headers natively, so the SW is redundant and harmful here.
     void unregisterStaleServiceWorkers();
 
+    setupPlatformShortcutLabels();
     setupTitleBar();
     setupAppShortcuts();
     // Outside boot(): Stage Mode is pure frontend — it needs neither Tauri nor
@@ -87,6 +88,18 @@ async function unregisterStaleServiceWorkers(): Promise<void> {
         }
     } catch (e) {
         console.warn('[boot] service worker scrub failed:', e);
+    }
+}
+
+function setupPlatformShortcutLabels(): void {
+    const isMac = /Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAgent);
+    const modLabel = isMac ? '⌘' : 'Ctrl';
+    const altLabel = isMac ? '⌥' : 'Alt';
+    for (const el of document.querySelectorAll<HTMLElement>('kbd[data-mod]')) {
+        el.textContent = modLabel;
+    }
+    for (const el of document.querySelectorAll<HTMLElement>('kbd[data-alt]')) {
+        el.textContent = altLabel;
     }
 }
 
@@ -209,6 +222,9 @@ async function boot(): Promise<void> {
 
     // Autosave on significant events — the backend throttles internally.
     setupAutosave();
+
+    // Offer to recover any interrupted `.part` audio recordings left on disk.
+    void audioRecorder.checkOrphans();
 }
 
 /**
@@ -434,5 +450,5 @@ function setupAutosave(): void {
 
 /** Register the library's enabled visualizer packs before anything draws. A broken pack is reported, not fatal. */
 async function loadVizPacks(): Promise<void> {
-    await loadLibraryPacks((id, message) => notify(`Visualizer pack ${id} failed to load: ${message}`, 'error'));
+    await loadLibraryPacks((id, message) => notify('Visualizer pack failed', `${id}: ${message}`));
 }

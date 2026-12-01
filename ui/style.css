@@ -2911,7 +2911,44 @@ body.is-drop-target::after {
     background: var(--ai-neon); color: #0a0a0c;
     box-shadow: 0 0 12px var(--ai-neon-glow), 0 0 24px var(--neon-subtle);
 }
+.ai-form button.is-stop {
+    border-color: var(--red, #ff4d6d);
+    color: var(--red, #ff4d6d);
+}
+.ai-form button.is-stop:hover:not(:disabled) {
+    background: var(--red, #ff4d6d);
+    color: var(--bg, #0a0a0c);
+    box-shadow: 0 0 12px var(--red-subtle, rgba(255, 77, 109, 0.35));
+}
 .ai-form button:disabled { opacity: 0.3; cursor: not-allowed; box-shadow: none; }
+
+.ai-msg-with-action {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+}
+.ai-undo-btn {
+    padding: 1px 6px;
+    border: 1px solid var(--ai-border);
+    background: transparent;
+    color: var(--ai-text-dim);
+    font-family: inherit;
+    font-size: 9px;
+    font-weight: 600;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    cursor: pointer;
+    flex-shrink: 0;
+}
+.ai-undo-btn:hover:not(:disabled) {
+    color: var(--ai-neon);
+    border-color: var(--ai-neon-subtle);
+}
+.ai-undo-btn:disabled {
+    opacity: 0.55;
+    cursor: default;
+}
 
 /* Loading */
 .ai-loading { color: var(--ai-neon); font-style: italic; letter-spacing: 0.1em; }
@@ -4540,7 +4577,7 @@ body.is-drop-target::after {
 }
 .prefs-path {
     flex: 1;
-    background: rgba(5, 6, 10, 0.6);
+    background: var(--surface-inset);
     border: 1px solid var(--border);
     padding: 4px 8px;
     color: var(--neon);
@@ -4552,7 +4589,7 @@ body.is-drop-target::after {
     text-align: left;
 }
 .prefs-inline-btn {
-    background: rgba(5, 6, 10, 0.6);
+    background: var(--surface-inset);
     color: var(--neon);
     border: 1px solid var(--neon-subtle);
     padding: 4px 10px;
@@ -6023,6 +6060,7 @@ body.stage-active #fullscreenVizHUD { display: none; }
 
 /* A machine is the unit you actually pick: RolandTR909, not RolandTR909_bd. */
 .snd-row--machine > .snd-row-name {
+    flex: 0 0 auto;
     color: var(--neon-bright);
     font-weight: var(--fw-bold);
 }
@@ -6036,7 +6074,6 @@ body.stage-active #fullscreenVizHUD { display: none; }
     color: var(--text-dim);
     letter-spacing: var(--ls-wide);
 }
-.snd-row--machine > .snd-row-name { flex: 0 0 auto; }
 /* Under a machine, the kind and origin columns just repeat the parent row. */
 .snd-row--voice .snd-row-kind,
 .snd-row--voice .snd-row-origin { display: none; }
