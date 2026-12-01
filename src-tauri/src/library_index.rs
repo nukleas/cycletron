@@ -84,7 +84,7 @@ pub const MAX_READ_BYTES_PER_TURN: usize = 256 * 1024;
 /// `.js` file as a song — that keeps non-song code and secrets out of the index
 /// and off the wire. `.strudel` is a deliberate extension and is trusted.
 fn looks_like_pattern(code: &str) -> bool {
-    let head = &code[..code.len().min(4096)];
+    let head = &code[..code.floor_char_boundary(code.len().min(4096))];
     [
         "s(", "note(", "n(", "stack(", "setbpm", "setcpm", "$:", "sound(", ".s(", "chord(",
     ]
@@ -219,13 +219,18 @@ fn walk(root: &Path, dir: &Path, depth: usize, out: &mut Vec<LibrarySong>) {
         if name.starts_with('.') {
             continue; // dotfiles / .tmp / hidden + VCS dirs
         }
+        let Ok(ft) = entry.file_type() else { continue };
+        if ft.is_symlink() {
+            continue;
+        }
         let Ok(meta) = entry.metadata() else { continue };
-        if meta.is_dir() {
+        if ft.is_dir() {
             if SKIP_DIRS.iter().any(|d| name.eq_ignore_ascii_case(d)) {
                 continue;
             }
             walk(root, &path, depth + 1, out);
-        } else if is_song(&path)
+        } else if ft.is_file()
+            && is_song(&path)
             && meta.len() <= MAX_SONG_BYTES
             && let Some(song) = read_song_meta(root, &path, &meta)
         {

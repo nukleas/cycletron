@@ -152,7 +152,41 @@ fn parse_check(args: &[String]) -> Result<Command, String> {
     })
 }
 
+#[cfg(target_os = "windows")]
+fn attach_parent_console() {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn AttachConsole(dwProcessId: u32) -> i32;
+        fn GetStdHandle(nStdHandle: u32) -> isize;
+        fn SetStdHandle(nStdHandle: u32, hHandle: isize) -> i32;
+    }
+    const ATTACH_PARENT_PROCESS: u32 = 0xFFFF_FFFF;
+    const STD_OUTPUT_HANDLE: u32 = -11i32 as u32;
+    const STD_ERROR_HANDLE: u32 = -12i32 as u32;
+    const INVALID_HANDLE_VALUE: isize = -1;
+
+    // Preserve any pipe/file handles from shell redirection before attaching
+    // to the parent terminal buffer (`windows_subsystem = "windows"` detaches
+    // stdio by default on release builds).
+    unsafe {
+        let orig_out = GetStdHandle(STD_OUTPUT_HANDLE);
+        let orig_err = GetStdHandle(STD_ERROR_HANDLE);
+        if AttachConsole(ATTACH_PARENT_PROCESS) != 0 {
+            if orig_out != 0 && orig_out != INVALID_HANDLE_VALUE {
+                let _ = SetStdHandle(STD_OUTPUT_HANDLE, orig_out);
+            }
+            if orig_err != 0 && orig_err != INVALID_HANDLE_VALUE {
+                let _ = SetStdHandle(STD_ERROR_HANDLE, orig_err);
+            }
+        }
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn attach_parent_console() {}
+
 pub fn run(parsed: Result<Command, String>, context: tauri::Context<tauri::Wry>) -> u8 {
+    attach_parent_console();
     let package = context.package_info().clone();
     let package = &package;
     let command = match parsed {

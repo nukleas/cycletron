@@ -259,8 +259,9 @@ pub async fn poll_device_login(
     expires_in: u64,
 ) -> Result<OAuthStatus, String> {
     let client = oauth_store::http_client();
-    let deadline = oauth_store::now_unix() + expires_in as i64;
-    let mut interval = Duration::from_secs(interval_secs.max(1));
+    let clamped_expires = expires_in.clamp(1, 900) as i64;
+    let deadline = oauth_store::now_unix() + clamped_expires;
+    let mut interval = Duration::from_secs(interval_secs.clamp(1, 60));
 
     loop {
         if oauth_store::now_unix() >= deadline {

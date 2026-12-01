@@ -8,12 +8,19 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 const SETTINGS_FILE: &str = "settings.json";
+pub const SETTINGS_SCHEMA_VERSION: u32 = 1;
+
+fn default_settings_schema_version() -> u32 {
+    SETTINGS_SCHEMA_VERSION
+}
 
 /// Default session tempo in BPM when the user has not set an override.
 pub const DEFAULT_TEMPO: f64 = 120.0;
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UserSettings {
+    #[serde(default = "default_settings_schema_version")]
+    pub schema_version: u32,
     /// Multi-provider LLM configuration (active provider + per-provider
     /// profiles). API keys are NOT stored here — they live in the OS keychain.
     #[serde(default)]
@@ -350,9 +357,33 @@ pub struct WhatsNew {
     pub current: String,
 }
 
+impl Default for UserSettings {
+    fn default() -> Self {
+        Self {
+            schema_version: SETTINGS_SCHEMA_VERSION,
+            llm: LlmSettings::default(),
+            anthropic: AnthropicOverrides::default(),
+            audio: AudioOverrides::default(),
+            updater: UpdaterSettings::default(),
+            notifications: NotificationSettings::default(),
+            metronome: MetronomeSettings::default(),
+            editor: EditorSettings::default(),
+            midi_input: MidiInputSettings::default(),
+            samples: SampleSetSettings::default(),
+            follow_desktop_theme: false,
+            first_run_done: false,
+            last_seen_version: None,
+            ai_consent: false,
+        }
+    }
+}
+
 impl UserSettings {
     pub fn load(app_data_dir: &Path) -> Self {
-        crate::fs_util::read_json(&app_data_dir.join(SETTINGS_FILE)).unwrap_or_default()
+        let mut s: Self =
+            crate::fs_util::read_json(&app_data_dir.join(SETTINGS_FILE)).unwrap_or_default();
+        s.schema_version = SETTINGS_SCHEMA_VERSION;
+        s
     }
 
     /// Record `current` as the last version seen, and say whether to show
@@ -376,7 +407,9 @@ impl UserSettings {
     }
 
     pub fn save(&self, app_data_dir: &Path) -> std::io::Result<()> {
-        crate::fs_util::write_json_atomic(&app_data_dir.join(SETTINGS_FILE), self)
+        let mut stamped = self.clone();
+        stamped.schema_version = SETTINGS_SCHEMA_VERSION;
+        crate::fs_util::write_json_atomic(&app_data_dir.join(SETTINGS_FILE), &stamped)
     }
 
     /// Migrate the pre-multiprovider `anthropic` block into the new `llm` model

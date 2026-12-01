@@ -12,9 +12,16 @@ use std::time::{Duration, Instant};
 use tauri::State;
 
 const AUTOSAVE_MIN_INTERVAL: Duration = Duration::from_secs(2);
+pub const SESSION_SCHEMA_VERSION: u32 = 1;
+
+fn default_session_schema_version() -> u32 {
+    SESSION_SCHEMA_VERSION
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SessionSnapshot {
+    #[serde(default = "default_session_schema_version")]
+    pub schema_version: u32,
     pub file_path: Option<PathBuf>,
     pub code: String,
     pub bpm: f64,
@@ -63,6 +70,7 @@ pub fn autosave_session(
     };
 
     let snap = SessionSnapshot {
+        schema_version: SESSION_SCHEMA_VERSION,
         file_path,
         code,
         bpm,
@@ -117,6 +125,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
 
         let snap = SessionSnapshot {
+            schema_version: SESSION_SCHEMA_VERSION,
             file_path: Some(PathBuf::from("/tmp/foo.strudel")),
             code: "s(\"bd\")".to_string(),
             bpm: 123.0,
@@ -125,6 +134,7 @@ mod tests {
         };
         write_snapshot(&dir, &snap).unwrap();
         let back = read_snapshot(&dir).unwrap();
+        assert_eq!(back.schema_version, SESSION_SCHEMA_VERSION);
         assert_eq!(back.bpm, 123.0);
         assert_eq!(back.code, "s(\"bd\")");
         assert_eq!(
@@ -143,6 +153,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
 
         let snap = SessionSnapshot {
+            schema_version: SESSION_SCHEMA_VERSION,
             file_path: None,
             code: String::new(),
             bpm: 120.0,

@@ -10,27 +10,38 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 const LIBRARY_SETTINGS_FILE: &str = "library.json";
+pub const LIBRARY_SCHEMA_VERSION: u32 = 1;
+
+fn default_schema_version() -> u32 {
+    LIBRARY_SCHEMA_VERSION
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LibrarySettings {
+    #[serde(default = "default_schema_version")]
+    pub schema_version: u32,
     pub root: PathBuf,
 }
 
 impl LibrarySettings {
     pub fn load_or_default(app_data_dir: &Path) -> Self {
-        if let Some(parsed) =
+        if let Some(mut parsed) =
             crate::fs_util::read_json::<Self>(&app_data_dir.join(LIBRARY_SETTINGS_FILE))
             && !parsed.root.as_os_str().is_empty()
         {
+            parsed.schema_version = LIBRARY_SCHEMA_VERSION;
             return parsed;
         }
         Self {
+            schema_version: LIBRARY_SCHEMA_VERSION,
             root: default_root(app_data_dir),
         }
     }
 
     pub fn save(&self, app_data_dir: &Path) -> std::io::Result<()> {
-        crate::fs_util::write_json_atomic(&app_data_dir.join(LIBRARY_SETTINGS_FILE), self)
+        let mut stamped = self.clone();
+        stamped.schema_version = LIBRARY_SCHEMA_VERSION;
+        crate::fs_util::write_json_atomic(&app_data_dir.join(LIBRARY_SETTINGS_FILE), &stamped)
     }
 }
 
@@ -146,24 +157,80 @@ pub fn rename_path(from: &Path, to: &Path) -> std::io::Result<()> {
     fs::rename(from, to)
 }
 
+/// Resolve `path` to a canonicalized form for containment checks:
+/// walk upward to the deepest existing prefix (via `symlink_metadata`, so a
+/// broken symlink stops here rather than falling through to its parent),
+/// canonicalize that prefix, and fold the remaining non-existent components
+/// lexically without ever stepping above `floor` (when provided).
+fn resolve_for_containment(path: &Path, floor: Option<&Path>) -> Option<PathBuf> {
+    use std::path::Component;
+
+    let comps: Vec<Component<'_>> = path.components().collect();
+    if comps.is_empty() {
+        return None;
+    }
+
+    for len in (1..=comps.len()).rev() {
+        let prefix: PathBuf = comps[..len].iter().collect();
+        if fs::symlink_metadata(&prefix).is_ok() {
+            // If `prefix` exists as a dangling symlink or is unreadable, fail closed.
+            let mut resolved = prefix.canonicalize().ok()?;
+            for comp in &comps[len..] {
+                match comp {
+                    Component::Normal(seg) => resolved.push(seg),
+                    Component::CurDir => {}
+                    Component::ParentDir => {
+                        if !resolved.pop() {
+                            return None;
+                        }
+                        if let Some(root) = floor
+                            && !resolved.starts_with(root)
+                        {
+                            return None;
+                        }
+                    }
+                    Component::RootDir | Component::Prefix(_) => return None,
+                }
+            }
+            return Some(resolved);
+        }
+    }
+
+    // No existing ancestor (e.g. virtual path): only allow absolute paths,
+    // folding `..` lexically.
+    if !path.is_absolute() {
+        return None;
+    }
+    let mut resolved = PathBuf::new();
+    for comp in comps {
+        match comp {
+            Component::Prefix(p) => resolved.push(p.as_os_str()),
+            Component::RootDir => resolved.push(comp.as_os_str()),
+            Component::Normal(seg) => resolved.push(seg),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if !resolved.pop() {
+                    return None;
+                }
+                if let Some(root) = floor
+                    && !resolved.starts_with(root)
+                {
+                    return None;
+                }
+            }
+        }
+    }
+    Some(resolved)
+}
+
 /// True iff `candidate` (after canonicalisation, when possible) lies under
 /// `root`. Used as a path-traversal guard for frontend-supplied paths.
 pub fn within(root: &Path, candidate: &Path) -> bool {
-    let root_canon = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
-    // For not-yet-existing paths, fall back to lexical containment using
-    // the canonicalised parent if available.
-    let candidate_canon = if candidate.exists() {
-        candidate
-            .canonicalize()
-            .unwrap_or_else(|_| candidate.to_path_buf())
-    } else {
-        match candidate.parent() {
-            Some(p) if p.exists() => p
-                .canonicalize()
-                .map(|cp| cp.join(candidate.file_name().unwrap_or_default()))
-                .unwrap_or_else(|_| candidate.to_path_buf()),
-            _ => candidate.to_path_buf(),
-        }
+    let Some(root_canon) = resolve_for_containment(root, None) else {
+        return false;
+    };
+    let Some(candidate_canon) = resolve_for_containment(candidate, Some(&root_canon)) else {
+        return false;
     };
     candidate_canon.starts_with(&root_canon)
 }
@@ -211,12 +278,31 @@ mod tests {
 
     #[test]
     fn within_blocks_traversal() {
-        let tmp = std::env::temp_dir().join("cycletron_lib_test_root");
-        let _ = fs::create_dir_all(&tmp);
-        assert!(within(&tmp, &tmp.join("foo.strudel")));
-        assert!(within(&tmp, &tmp.join("sub").join("bar.strudel")));
-        assert!(!within(&tmp, &PathBuf::from("/etc/passwd")));
-        let _ = fs::remove_dir_all(&tmp);
+        let dir = tempfile::tempdir().unwrap();
+        let tmp = dir.path();
+        assert!(within(tmp, &tmp.join("foo.strudel")));
+        assert!(within(tmp, &tmp.join("sub").join("bar.strudel")));
+        assert!(!within(tmp, &PathBuf::from("/etc/passwd")));
+        assert!(!within(tmp, &tmp.join("..").join("escape.strudel")));
+        assert!(!within(
+            tmp,
+            &tmp.join("nonexistent")
+                .join("..")
+                .join("..")
+                .join("escape.strudel")
+        ));
+        assert!(!within(tmp, &PathBuf::from("relative/escape.strudel")));
+        #[cfg(unix)]
+        {
+            let outside = tempfile::tempdir().unwrap();
+            let dangling = tmp.join("dangling.strudel");
+            std::os::unix::fs::symlink(outside.path().join("nope.strudel"), &dangling).unwrap();
+            assert!(!within(tmp, &dangling));
+
+            let escape_dir = tmp.join("escape_dir");
+            std::os::unix::fs::symlink(outside.path(), &escape_dir).unwrap();
+            assert!(!within(tmp, &escape_dir.join("child.strudel")));
+        }
     }
 
     #[test]
