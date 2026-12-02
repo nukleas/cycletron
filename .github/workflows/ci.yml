@@ -51,12 +51,13 @@ jobs:
         run: |
           npm run build
           npm run build:web
-      - name: Site script syntax check
+      - name: Site script syntax and unit checks
         working-directory: .
         run: |
           for f in site/build.mjs site/lib/*.mjs; do
             node --check "$f"
           done
+          node --test site/test.mjs
 
   rust:
     name: Rust test + corpus-check

@@ -25,9 +25,10 @@ git diff --exit-code -- ui/src/generated ui/public/cycletron.strudel.json
 echo "==> UI: production builds (desktop + web)"
 (cd ui && npm run build && npm run build:web)
 
-echo "==> Site: syntax check"
+echo "==> Site: syntax + unit checks"
 for f in site/build.mjs site/lib/*.mjs; do
   node --check "$f"
 done
+node --test site/test.mjs
 
 echo "All Cycletron checks passed."

@@ -5,7 +5,8 @@
   "description": "cycletron.naderlabs.io, built from this repo (see docs/CYCLETRON_SITE_PLAN.md)",
   "scripts": {
     "build": "node build.mjs",
-    "dev": "node build.mjs && node serve.mjs"
+    "dev": "node build.mjs && node serve.mjs",
+    "test": "node --test test.mjs"
   },
   "dependencies": {
     "marked": "^18.1.1"

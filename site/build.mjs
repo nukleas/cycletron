@@ -252,8 +252,8 @@ for (const g of GUIDE_PAGES) {
   </nav>
   <article class="prose">
     <h1>${g.title}</h1>
-    ${renderMarkdown(source, release.tag)}
-    <p class="doc__source">From <a href="${REPO_URL}/blob/${release.tag}/${g.file}"><code>${g.file}</code></a>${release.local ? ' in the working tree (local build)' : ` at ${esc(release.tag)}`}.</p>
+    ${renderMarkdown(source, release.docRef)}
+    <p class="doc__source">From <a href="${REPO_URL}/blob/${release.docRef}/${g.file}"><code>${g.file}</code></a>${release.local ? ' in the working tree (local build)' : ` at ${esc(release.docRef)}`}.</p>
   </article>
 </div>`,
     });

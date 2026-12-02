@@ -28,9 +28,9 @@ MIDI tools, music-reactive visuals, and an optional AI co-pilot.
   from your controller into a pattern), CC mapping, learnable pads
 - **Library** — save patterns, recents, snapshots, export to WAV / stems / MIDI
   (MP3 needs `ffmpeg` on PATH)
-- **AI-friendly** (opt-in, off by default) — Claude / Grok / OpenAI / Codex, or
-  any OpenAI-compatible endpoint (Ollama, LM Studio — local models without
-  tool-calling can chat but can't drive the audio)
+- **AI-friendly** (opt-in, off by default) — Claude / Grok / OpenAI / Codex /
+  Gemini / OpenRouter, or any OpenAI-compatible endpoint (Ollama, LM Studio —
+  local models without tool-calling can chat but can't drive the audio)
 
 ---
 
@@ -53,8 +53,8 @@ Grab the latest build from [**Releases**](https://github.com/nukleas/cycletron/r
 | Platform | Artifact | Notes |
 |----------|----------|-------|
 | macOS (Intel + Apple Silicon) | `.dmg` | signed + notarized universal build |
-| Linux | `.AppImage` / `.deb` | |
-| Windows | `.exe` (NSIS) | unsigned for now — SmartScreen: *More info → Run anyway* |
+| Linux | `.AppImage` / `.deb` / `.rpm` | `.rpm` included on stable releases |
+| Windows | `.exe` (NSIS) | Authenticode-signed installer (Windows 10/11 x64) |
 
 Or build from source (below).
 
@@ -89,7 +89,7 @@ now-playing widgets need.
 - Tauri CLI: `cargo install tauri-cli --version "^2"`
 - Linux only: the system packages CI installs (webkit2gtk, gtk3, soup3,
   appindicator, librsvg, alsa, udev — see `.github/workflows/ci.yml`)
-- Optional: AI provider — Preferences → AI (SuperGrok OAuth, Codex/ChatGPT OAuth, or API keys / env: `ANTHROPIC_API_KEY` / `XAI_API_KEY` / `OPENAI_API_KEY`)
+- Optional: AI provider — Preferences → AI (SuperGrok OAuth, Codex/ChatGPT OAuth, or API keys / env: `ANTHROPIC_API_KEY` / `XAI_API_KEY` / `OPENAI_API_KEY` / `GEMINI_API_KEY` / `OPENROUTER_API_KEY`)
 
 The **strudel-rs** engine comes from crates.io at a pinned version, and the prebuilt
 audio WASM is committed under `ui/pkg`, so a fresh clone builds with no sibling

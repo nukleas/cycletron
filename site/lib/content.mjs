@@ -21,35 +21,46 @@ async function github(path) {
 }
 
 /**
- * The release this build describes: `SITE_TAG` (the deploy workflow passes
- * the tag it checked out), else the latest published release. Plus the set
- * of published tags, so the changelog lists only releases people can get.
+ * The release this build describes: `SITE_TAG` (when building from a release
+ * tag), else the latest published GitHub release. `docRef` tracks the git ref
+ * docs were rendered from (`SITE_TAG`, `SITE_REF`, or the local working tree).
  */
 export async function loadRelease() {
-    const tag = process.env.SITE_TAG;
+    const tag = process.env.SITE_TAG || '';
+    const ref = tag || process.env.SITE_REF || '';
     const latest = await github(tag ? `/releases/tags/${tag}` : '/releases/latest');
     if (latest.draft) throw new Error(`${latest.tag_name} is a draft; the site describes published releases only`);
     const all = await github('/releases?per_page=100');
     return {
         tag: latest.tag_name,
+        docRef: ref || latest.tag_name,
         version: latest.tag_name.replace(/^v/, ''),
         date: latest.published_at.slice(0, 10),
         url: latest.html_url,
         assets: latest.assets.map((a) => ({name: a.name, url: a.browser_download_url, size: a.size})),
         published: new Set(all.filter((r) => !r.draft).map((r) => r.tag_name)),
-        /** No SITE_TAG: docs come from the working tree, not the release's tag. */
-        local: !tag,
+        /** True only during unpinned local builds (`npm run dev`), never in CI. */
+        local: !ref,
     };
 }
 
-/** "0.1.0-alpha.25" → [0, 1, 0, 25]; a version without a prerelease sorts after its alphas. */
-function versionKey(version) {
-    const [core, pre] = version.split('-');
-    const n = pre?.match(/(\d+)$/)?.[1];
-    return [...core.split('.').map(Number), n === undefined ? Infinity : Number(n)];
+const STAGE_ORDER = {alpha: 0, beta: 1, rc: 2};
+
+/**
+ * SemVer sort key: `[major, minor, patch, stageRank, preNumber]`.
+ * Orders `0.1.0-alpha.30 < 0.1.0-beta.1 < 0.1.0-rc.1 < 0.1.0 < 1.0.0-rc.1 < 1.0.0`.
+ */
+export function versionKey(version) {
+    const [core, pre] = version.replace(/^v/, '').split('-');
+    const [maj = 0, min = 0, pat = 0] = core.split('.').map(Number);
+    if (!pre) return [maj, min, pat, 3, Infinity];
+    const m = pre.match(/^([a-zA-Z]+)(?:\.(\d+))?$/);
+    const stage = m ? (STAGE_ORDER[m[1].toLowerCase()] ?? 0) : 0;
+    const num = m?.[2] !== undefined ? Number(m[2]) : 0;
+    return [maj, min, pat, stage, num];
 }
 
-function compareVersions(a, b) {
+export function compareVersions(a, b) {
     const [x, y] = [versionKey(a), versionKey(b)];
     for (let i = 0; i < x.length; i++) if (x[i] !== y[i]) return x[i] - y[i];
     return 0;
@@ -84,14 +95,19 @@ export function section(markdown, heading) {
 /** The installers people pick between, from the release's assets. */
 export function installers(release) {
     const find = (re) => release.assets.find((a) => re.test(a.name));
+    const windowsSigned = compareVersions(release.version, '0.1.0-alpha.30') > 0;
     return [
         {os: 'mac', platform: 'macOS', label: 'Universal .dmg', asset: find(/\.dmg$/),
             note: 'Intel and Apple Silicon. Signed and notarized. macOS 10.15 or newer.'},
         {os: 'windows', platform: 'Windows', label: 'Installer .exe', asset: find(/-setup\.exe$/),
-            note: 'Not signed yet: in SmartScreen, choose More info → Run anyway.'},
+            note: windowsSigned
+                ? 'Windows 10 or 11 (64-bit). Authenticode-signed installer.'
+                : 'Not signed yet: in SmartScreen, choose More info → Run anyway.'},
         {os: 'linux', platform: 'Linux', label: 'AppImage', asset: find(/\.AppImage$/),
             note: 'Runs on most distributions. Make it executable, then run it.'},
         {os: 'linux', platform: 'Linux', label: '.deb', asset: find(/\.deb$/),
             note: 'Debian and Ubuntu. Needs libwebkit2gtk-4.1-0, libgtk-3-0 and libayatana-appindicator3-1.'},
+        {os: 'linux', platform: 'Linux', label: '.rpm', asset: find(/\.rpm$/),
+            note: 'Fedora, RHEL and openSUSE (64-bit).'},
     ].filter((i) => i.asset);
 }
