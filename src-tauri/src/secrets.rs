@@ -40,9 +40,9 @@ pub fn init(app_data_dir: &Path) {
 /// Resolve a provider's API key.
 pub fn get_key(provider_id: &str) -> Option<String> {
     let from_env = || {
-        env_var_for(provider_id)
-            .and_then(|var| std::env::var(var).ok())
-            .filter(|s| !s.is_empty())
+        env_vars_for(provider_id)
+            .iter()
+            .find_map(|var| std::env::var(var).ok().filter(|s| !s.is_empty()))
     };
 
     if cfg!(debug_assertions) {
@@ -68,12 +68,14 @@ pub fn has_key(provider_id: &str) -> bool {
     crate::oauth::has_subscription_session(provider_id) || get_key(provider_id).is_some()
 }
 
-fn env_var_for(provider_id: &str) -> Option<&'static str> {
+fn env_vars_for(provider_id: &str) -> &'static [&'static str] {
     match provider_id {
-        "anthropic" => Some("ANTHROPIC_API_KEY"),
-        "grok" => Some("XAI_API_KEY"),
-        "openai" => Some("OPENAI_API_KEY"),
-        _ => None,
+        "anthropic" => &["ANTHROPIC_API_KEY"],
+        "grok" => &["XAI_API_KEY"],
+        "openai" => &["OPENAI_API_KEY"],
+        "gemini" => &["GEMINI_API_KEY", "GOOGLE_API_KEY"],
+        "openrouter" => &["OPENROUTER_API_KEY"],
+        _ => &[],
     }
 }
 

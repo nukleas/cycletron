@@ -313,6 +313,12 @@ export interface MidiInputSettings {
     pad_assignments: PadAssignment[];
 }
 
+export interface ProviderTestResult {
+    latency_ms: number;
+    tools_supported: boolean;
+    message: string;
+}
+
 export interface UserSettings {
     schema_version?: number;
     llm: LlmSettings;

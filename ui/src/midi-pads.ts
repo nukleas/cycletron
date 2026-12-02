@@ -24,6 +24,7 @@ export const PAD_ACTIONS: ReadonlyArray<{id: string; label: string; hint: string
     {id: 'deleteLine', label: 'Delete line', hint: 'Remove the current $: track (hot-swaps live)'},
     {id: 'clear', label: 'Clear capture', hint: 'Discard the capture buffer'},
     {id: 'newTrack', label: 'New track', hint: 'Insert a blank $: line'},
+    {id: 'resyncLink', label: 'Re-sync Link bar', hint: 'Snap phase onto the next Ableton Link downbeat'},
 ];
 
 class MidiPads {
@@ -157,6 +158,9 @@ class MidiPads {
                 break;
             case 'newTrack':
                 app.editor?.appendLine?.('$: ');
+                break;
+            case 'resyncLink':
+                void app.resyncLinkBar?.();
                 break;
             default:
                 break;

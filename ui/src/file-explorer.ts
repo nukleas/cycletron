@@ -263,19 +263,28 @@ export class FileExplorer {
         row.style.paddingLeft = `${8 + depth * 12}px`;
         row.setAttribute('data-tooltip', entry.path);
         row.setAttribute('role', 'treeitem');
-        if (entry.is_dir && this.expanded.has(entry.path)) row.classList.add('expanded');
-        if (!entry.is_dir && this.activePath === entry.path) {
+        row.setAttribute('aria-level', String(depth + 1));
+        if (entry.is_dir) {
+            const isExpanded = this.expanded.has(entry.path);
+            row.setAttribute('aria-expanded', String(isExpanded));
+            if (isExpanded) row.classList.add('expanded');
+        }
+        const isActive = !entry.is_dir && this.activePath === entry.path;
+        row.setAttribute('aria-selected', String(isActive));
+        if (isActive) {
             row.classList.add('active');
             if (this.dirty) row.classList.add('dirty');
         }
 
         const chevron = document.createElement('span');
         chevron.className = 'chevron';
+        chevron.setAttribute('aria-hidden', 'true');
         chevron.textContent = '▸';
         row.appendChild(chevron);
 
         const icon = document.createElement('span');
         icon.className = 'file-tree-icon';
+        icon.setAttribute('aria-hidden', 'true');
         icon.innerHTML = entry.is_dir ? folderSvg() : fileSvg();
         row.appendChild(icon);
 
@@ -532,9 +541,14 @@ export class FileExplorer {
         items.push({label: revealLabel,    action: () => void this.revealEntry(entry)});
         items.push({label: 'Delete', danger: true, action: () => void this.deleteEntry(entry)});
 
-        menu.innerHTML = '';
+        const prevFocus =
+            document.activeElement instanceof HTMLElement ? document.activeElement : null;
+        menu.replaceChildren();
+        const buttons: HTMLButtonElement[] = [];
         for (const item of items) {
             const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.setAttribute('role', 'menuitem');
             btn.textContent = item.label;
             if (item.danger) btn.classList.add('danger');
             btn.addEventListener('click', () => {
@@ -542,6 +556,7 @@ export class FileExplorer {
                 item.action();
             });
             menu.appendChild(btn);
+            buttons.push(btn);
         }
         // Position with a tiny clamp so it doesn't overflow the viewport.
         menu.hidden = false;
@@ -551,23 +566,45 @@ export class FileExplorer {
         const py = Math.min(y, window.innerHeight - h - 8);
         menu.style.left = `${px}px`;
         menu.style.top = `${py}px`;
+        buttons[0]?.focus({preventScroll: true});
 
         const dismiss = (ev: Event) => {
             if (ev.target instanceof Node && menu.contains(ev.target)) return;
             this.hideContextMenu();
         };
-        const escDismiss = (ev: KeyboardEvent) => {
-            if (ev.key === 'Escape') this.hideContextMenu();
+        const menuKeyHandler = (ev: KeyboardEvent) => {
+            if (ev.key === 'Escape') {
+                ev.preventDefault();
+                ev.stopPropagation();
+                this.hideContextMenu();
+                prevFocus?.focus({preventScroll: true});
+                return;
+            }
+            if (buttons.length === 0) return;
+            const idx = buttons.indexOf(document.activeElement as HTMLButtonElement);
+            if (ev.key === 'ArrowDown') {
+                ev.preventDefault();
+                buttons[(idx + 1) % buttons.length]?.focus();
+            } else if (ev.key === 'ArrowUp') {
+                ev.preventDefault();
+                buttons[(idx - 1 + buttons.length) % buttons.length]?.focus();
+            } else if (ev.key === 'Home') {
+                ev.preventDefault();
+                buttons[0]?.focus();
+            } else if (ev.key === 'End') {
+                ev.preventDefault();
+                buttons[buttons.length - 1]?.focus();
+            }
         };
         const timer = window.setTimeout(() => {
             document.addEventListener('mousedown', dismiss, true);
-            document.addEventListener('keydown', escDismiss, true);
+            document.addEventListener('keydown', menuKeyHandler, true);
             window.addEventListener('resize', dismiss, true);
         }, 0);
         this.contextMenuCleanup = () => {
             window.clearTimeout(timer);
             document.removeEventListener('mousedown', dismiss, true);
-            document.removeEventListener('keydown', escDismiss, true);
+            document.removeEventListener('keydown', menuKeyHandler, true);
             window.removeEventListener('resize', dismiss, true);
         };
     }
@@ -601,6 +638,7 @@ export class FileExplorer {
         if (!this.panel) return;
         const collapsed = localStorage.getItem(COLLAPSED_KEY) === '1';
         this.panel.classList.toggle('collapsed', collapsed);
+        document.getElementById('filesToggle')?.setAttribute('aria-expanded', String(!collapsed));
     }
 
     /** Toggle the panel and persist the state — the one implementation
@@ -627,6 +665,7 @@ export class FileExplorer {
         if (!this.panel) return;
         const collapsed = !this.panel.classList.contains('collapsed');
         this.panel.classList.toggle('collapsed', collapsed);
+        document.getElementById('filesToggle')?.setAttribute('aria-expanded', String(!collapsed));
         localStorage.setItem(COLLAPSED_KEY, collapsed ? '1' : '0');
     }
 

@@ -944,6 +944,118 @@ pub fn has_provider_key(provider: String) -> bool {
     crate::secrets::has_key(&provider)
 }
 
+#[derive(Debug, serde::Serialize)]
+pub struct ProviderTestResult {
+    pub latency_ms: u64,
+    pub tools_supported: bool,
+    pub message: String,
+}
+
+/// Probe `provider` + `profile` with a minimal streaming request and a single
+/// probe tool so the user can verify credentials, network reachability, and
+/// tool-calling support before starting an AI session. `unsaved_api_key` lets
+/// Preferences test a newly typed key before clicking Save.
+#[tauri::command]
+pub async fn test_provider_connection(
+    provider: String,
+    profile: crate::settings::ProviderProfile,
+    unsaved_api_key: Option<String>,
+) -> Result<ProviderTestResult, String> {
+    use cycletron_agent::types::{ApiMessage, ContentBlock, StopReason, ToolDefinition};
+
+    let has_unsaved = unsaved_api_key
+        .as_deref()
+        .is_some_and(|k| !k.trim().is_empty());
+    if !has_unsaved {
+        let _ = crate::oauth::refresh_if_stale(&provider).await;
+    }
+
+    let mut probe_profile = profile.clone();
+    probe_profile.max_tokens = profile.max_tokens.clamp(256, 1024);
+
+    let client =
+        AppState::build_provider_for(&provider, &probe_profile, unsaved_api_key.as_deref())?;
+
+    let tools = [ToolDefinition {
+        name: "ping_audio_engine".to_string(),
+        description: "Verify connectivity and tool-calling support.".to_string(),
+        input_schema: serde_json::json!({
+            "type": "object",
+            "properties": {},
+            "additionalProperties": false
+        }),
+    }];
+    let messages = [ApiMessage {
+        role: "user".to_string(),
+        content: vec![ContentBlock::Text {
+            text: "Call ping_audio_engine once with {}.".to_string(),
+        }],
+    }];
+
+    let started = std::time::Instant::now();
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let res = client
+        .stream_message(
+            "You are a connectivity diagnostic. Call ping_audio_engine immediately.",
+            &messages,
+            &tools,
+            &tx,
+        )
+        .await;
+
+    match res {
+        Ok(resp) => {
+            if let StopReason::Error(err) = resp.stop {
+                return Err(err);
+            }
+            let latency_ms = started.elapsed().as_millis() as u64;
+            let tools_supported = resp
+                .content
+                .iter()
+                .any(|b| matches!(b, ContentBlock::ToolUse { .. }));
+            let message = if tools_supported {
+                format!("Connected ({latency_ms} ms) — tool calling verified ✓")
+            } else {
+                format!(
+                    "Connected ({latency_ms} ms) — chat replied, but model did not call tools (cannot drive audio)"
+                )
+            };
+            Ok(ProviderTestResult {
+                latency_ms,
+                tools_supported,
+                message,
+            })
+        }
+        Err(first_err) if probe_profile.codec == "openai" => {
+            // Local/custom OpenAI-compatible servers (e.g. Ollama models without
+            // tool templates) reject `tools` with HTTP 400 while plain chat works.
+            let fallback_msgs = [ApiMessage {
+                role: "user".to_string(),
+                content: vec![ContentBlock::Text {
+                    text: "Reply with the single word OK.".to_string(),
+                }],
+            }];
+            let (tx2, _rx2) = tokio::sync::mpsc::unbounded_channel();
+            if let Ok(resp) = client
+                .stream_message("Reply concisely.", &fallback_msgs, &[], &tx2)
+                .await
+                && !matches!(resp.stop, StopReason::Error(_))
+            {
+                let latency_ms = started.elapsed().as_millis() as u64;
+                return Ok(ProviderTestResult {
+                    latency_ms,
+                    tools_supported: false,
+                    message: format!(
+                        "Connected ({latency_ms} ms) — chat works, but model rejects tool calling (cannot drive audio)"
+                    ),
+                });
+            }
+            Err(first_err.to_string())
+        }
+        Err(e) => Err(e.to_string()),
+    }
+}
+
 // ---------------------------------------------------------------------------
 // xAI SuperGrok / SuperHeavy OAuth
 // ---------------------------------------------------------------------------

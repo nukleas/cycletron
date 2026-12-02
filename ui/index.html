@@ -157,7 +157,7 @@
                 <span class="files-root-label" id="filesRootLabel"></span>
             </div>
         </div>
-        <div class="file-context-menu" id="fileContextMenu" hidden></div>
+        <div class="file-context-menu" id="fileContextMenu" role="menu" aria-label="File actions" hidden></div>
 
         <main>
         <div class="editor-panel">
@@ -640,6 +640,8 @@
                             <option value="grok">Grok (xAI)</option>
                             <option value="codex">Codex (ChatGPT)</option>
                             <option value="openai">OpenAI (API key)</option>
+                            <option value="gemini">Gemini (Google AI)</option>
+                            <option value="openrouter">OpenRouter</option>
                             <option value="local">Local (Ollama / LM Studio)</option>
                             <option value="custom">Custom (OpenAI-compatible)</option>
                         </select>
@@ -678,6 +680,10 @@
                         <input type="number" id="prefsMaxTokens" min="256" max="200000" step="1000" placeholder="64000">
                     </label>
                     <div class="prefs-field-hint" id="prefsProviderNote" hidden></div>
+                    <div class="prefs-row prefs-oauth-row">
+                        <button type="button" id="prefsTestProvider" class="prefs-inline-btn">Test connection</button>
+                        <span class="prefs-field-hint" id="prefsTestStatus" role="status" aria-live="polite"></span>
+                    </div>
                 </section>
                 <section class="prefs-section">
                     <h4>Audio</h4>
@@ -772,7 +778,10 @@
                         <input type="checkbox" id="prefsLinkEnabled">
                         <span>Sync tempo and bar phase over Ableton Link</span>
                     </label>
-                    <div class="prefs-field-hint" id="prefsLinkStatus"></div>
+                    <div class="prefs-row prefs-oauth-row">
+                        <button type="button" id="prefsLinkResync" class="prefs-inline-btn" disabled>Re-sync to bar</button>
+                        <div class="prefs-field-hint" id="prefsLinkStatus" role="status" aria-live="polite"></div>
+                    </div>
                     <p class="prefs-note">Shares tempo and bar phase with Ableton Live, Bitwig and any other Link app on the network. Discovery is automatic &mdash; there is nothing to configure. While Link is on the session owns the tempo, so a pattern's <code>setbpm</code> is ignored, and Play waits for the shared bar line before starting.</p>
                 </section>
                 <section class="prefs-section">

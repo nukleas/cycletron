@@ -310,6 +310,18 @@ pub fn builtin_profile(id: &str) -> Option<ProviderProfile> {
             "gpt-4.1",
             16000,
         ),
+        "gemini" => p(
+            "openai",
+            Some("https://generativelanguage.googleapis.com/v1beta/openai"),
+            "gemini-2.5-flash",
+            32000,
+        ),
+        "openrouter" => p(
+            "openai",
+            Some("https://openrouter.ai/api/v1"),
+            "anthropic/claude-sonnet-4",
+            32000,
+        ),
         "local" => p(
             "openai",
             Some("http://localhost:11434/v1"),
@@ -322,10 +334,19 @@ pub fn builtin_profile(id: &str) -> Option<ProviderProfile> {
 }
 
 fn builtin_profiles() -> BTreeMap<String, ProviderProfile> {
-    ["anthropic", "grok", "codex", "openai", "local", "custom"]
-        .into_iter()
-        .filter_map(|id| builtin_profile(id).map(|p| (id.to_string(), p)))
-        .collect()
+    [
+        "anthropic",
+        "grok",
+        "codex",
+        "openai",
+        "gemini",
+        "openrouter",
+        "local",
+        "custom",
+    ]
+    .into_iter()
+    .filter_map(|id| builtin_profile(id).map(|p| (id.to_string(), p)))
+    .collect()
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

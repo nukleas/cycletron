@@ -47,6 +47,7 @@ const COMMANDS: &[&str] = &[
     "set_user_settings",
     "set_provider_key",
     "has_provider_key",
+    "test_provider_connection",
     "xai_oauth_status",
     "xai_oauth_import_grok_build",
     "xai_oauth_start_login",

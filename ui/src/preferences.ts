@@ -9,7 +9,7 @@
 
 import {invoke, isTauri} from './tauri.js';
 import {errorDialog, openPathDialog} from './dialog.js';
-import type {UserSettings, PadAssignment, LlmSettings} from './types/tauri-commands.js';
+import type {UserSettings, PadAssignment, LlmSettings, ProviderTestResult} from './types/tauri-commands.js';
 import {samplesModal} from './samples-modal.js';
 import {fileExplorer} from './file-explorer.js';
 import {presetById, presetProfile, defaultLlmSettings, normalizeLlm} from './providers.js';
@@ -134,6 +134,8 @@ export class PreferencesModal {
         document.getElementById('prefsCodexSignIn')?.addEventListener('click', () => void this.codexOAuthSignIn());
         document.getElementById('prefsCodexImport')?.addEventListener('click', () => void this.codexOAuthImport());
         document.getElementById('prefsCodexSignOut')?.addEventListener('click', () => void this.codexOAuthSignOut());
+        document.getElementById('prefsTestProvider')?.addEventListener('click', () => void this.testProviderConnection());
+        document.getElementById('prefsLinkResync')?.addEventListener('click', () => void this.resyncLink());
 
         this.inited = true;
     }
@@ -172,6 +174,7 @@ export class PreferencesModal {
             this.currentProviderId = this.llm.active;
             if (this.provider) this.provider.value = this.currentProviderId;
             this.applyProviderToForm(this.currentProviderId);
+            this.clearTestStatus();
             await this.refreshKeyStatus(this.currentProviderId);
             await this.refreshGrokOauthUi();
             await this.refreshCodexOauthUi();
@@ -218,6 +221,7 @@ export class PreferencesModal {
         this.currentProviderId = next;
         this.llm.active = next;
         this.applyProviderToForm(next);
+        this.clearTestStatus();
         if (this.apiKey) this.apiKey.value = '';
         await this.refreshKeyStatus(next);
         await this.refreshGrokOauthUi();
@@ -440,6 +444,47 @@ export class PreferencesModal {
             this.flash('Signed out of Codex OAuth');
         } catch (e: any) {
             await errorDialog(`Sign out failed:\n${e}`);
+        }
+    }
+
+    private clearTestStatus(): void {
+        const statusEl = document.getElementById('prefsTestStatus');
+        if (!statusEl) return;
+        statusEl.textContent = '';
+        statusEl.classList.remove('is-ok');
+    }
+
+    private async testProviderConnection(): Promise<void> {
+        if (!isTauri) return;
+        const btn = document.getElementById('prefsTestProvider') as HTMLButtonElement | null;
+        const statusEl = document.getElementById('prefsTestStatus');
+        this.captureFormToProvider(this.currentProviderId);
+        const profile = this.llm.providers[this.currentProviderId] ?? presetProfile(this.currentProviderId);
+        const rawKey = (this.apiKey?.value ?? '').trim();
+        const unsavedApiKey = rawKey.length > 0 ? rawKey : null;
+
+        if (btn) btn.disabled = true;
+        if (statusEl) {
+            statusEl.textContent = 'Testing connection…';
+            statusEl.classList.remove('is-ok');
+        }
+        try {
+            const res = await invoke<ProviderTestResult>('test_provider_connection', {
+                provider: this.currentProviderId,
+                profile,
+                unsavedApiKey,
+            });
+            if (statusEl) {
+                statusEl.textContent = res.message;
+                statusEl.classList.toggle('is-ok', res.tools_supported);
+            }
+        } catch (e: unknown) {
+            if (statusEl) {
+                statusEl.textContent = `Connection failed: ${String(e)}`;
+                statusEl.classList.remove('is-ok');
+            }
+        } finally {
+            if (btn) btn.disabled = false;
         }
     }
 
@@ -752,6 +797,8 @@ export class PreferencesModal {
 
     /** Peer count is the only readout that matters: it says whether anyone heard you. */
     private renderLinkStatus(error: string | null = linkSync.lastError): void {
+        const resyncBtn = document.getElementById('prefsLinkResync') as HTMLButtonElement | null;
+        if (resyncBtn) resyncBtn.disabled = !linkSync.active || linkSync.peers === 0;
         if (!this.linkStatus) return;
         this.linkStatus.classList.toggle('is-ok', !error && linkSync.active);
         if (error) {
@@ -764,6 +811,19 @@ export class PreferencesModal {
             this.linkStatus.textContent = peers === 0
                 ? 'in session, no peers yet'
                 : `${peers} peer${peers === 1 ? '' : 's'} at ${tempo.toFixed(2)} BPM`;
+        }
+    }
+
+    private async resyncLink(): Promise<void> {
+        const app = window.strudelApp;
+        if (!app) return;
+        const r = await app.resyncLinkBar();
+        if (!r.ok && this.linkStatus && r.reason) {
+            this.linkStatus.textContent = r.reason;
+            this.linkStatus.classList.remove('is-ok');
+        } else if (r.ok && this.linkStatus) {
+            this.linkStatus.textContent = 'Synced to Link bar ✓';
+            this.linkStatus.classList.add('is-ok');
         }
     }
 

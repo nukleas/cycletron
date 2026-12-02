@@ -1406,6 +1406,39 @@ export class StrudelApp {
         }
     }
 
+    private _linkResyncing = false;
+
+    /**
+     * Re-align live playback to the shared Ableton Link bar line on the next
+     * downbeat without stopping the transport, preserving the integer bar index
+     * so multi-bar section forms stay in place.
+     */
+    async resyncLinkBar(): Promise<{ok: boolean; reason?: string}> {
+        if (!linkSync.active) {
+            return {ok: false, reason: 'Ableton Link is off — enable it in Preferences → Ableton Link first.'};
+        }
+        if (linkSync.peers === 0) {
+            return {ok: false, reason: 'No Ableton Link peers on the session yet.'};
+        }
+        if (this.playbackState !== PlaybackState.Playing || !this.scheduler) {
+            return {ok: false, reason: 'Start playback first — Play already aligns to the Link bar.'};
+        }
+        if (this._linkResyncing) return {ok: true};
+
+        this._linkResyncing = true;
+        try {
+            await this._awaitLinkBar();
+            if (this.playbackState === PlaybackState.Playing && this.scheduler) {
+                const targetBar = Math.max(0, Math.round(this.scheduler.cycle));
+                this.scheduler.seekTo(targetBar);
+                this.setStatus('Synced to Link bar');
+            }
+            return {ok: true};
+        } finally {
+            this._linkResyncing = false;
+        }
+    }
+
     /**
      * Pause playback. Fades out the GainNode to silence, then stops the
      * scheduler. The AudioContext is intentionally NOT suspended - suspend()

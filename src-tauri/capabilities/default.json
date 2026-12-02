@@ -70,6 +70,7 @@
     "allow-set-user-settings",
     "allow-set-provider-key",
     "allow-has-provider-key",
+    "allow-test-provider-connection",
     "allow-xai-oauth-status",
     "allow-xai-oauth-import-grok-build",
     "allow-xai-oauth-start-login",

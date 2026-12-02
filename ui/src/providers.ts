@@ -50,6 +50,16 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
         keyPlaceholder: 'sk-…', keyRequired: true, showBaseUrl: true,
     },
     {
+        id: 'gemini', label: 'Gemini (Google AI)', codec: 'openai',
+        baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai', model: 'gemini-2.5-flash', maxTokens: 32000,
+        keyPlaceholder: 'AIza… (or GEMINI_API_KEY)', keyRequired: true, showBaseUrl: true,
+    },
+    {
+        id: 'openrouter', label: 'OpenRouter', codec: 'openai',
+        baseUrl: 'https://openrouter.ai/api/v1', model: 'anthropic/claude-sonnet-4', maxTokens: 32000,
+        keyPlaceholder: 'sk-or-… (or OPENROUTER_API_KEY)', keyRequired: true, showBaseUrl: true,
+    },
+    {
         id: 'local', label: 'Local (Ollama / LM Studio)', codec: 'openai',
         baseUrl: 'http://localhost:11434/v1', model: 'llama3.1', maxTokens: 8192,
         keyPlaceholder: '(usually not needed)', keyRequired: false, showBaseUrl: true,

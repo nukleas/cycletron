@@ -429,26 +429,46 @@ impl AppState {
             }
             (us.llm.active.clone(), us.llm.active_profile())
         };
-        // Prefer a still-valid SuperGrok OAuth access token for Grok; fall
-        // back to API key / env. Callers that need a guaranteed-fresh token
-        // should run `xai_oauth::ensure_fresh` first (see send_message).
-        let key = resolve_provider_credential(&active);
+        match Self::build_provider_for(&active, &profile, None) {
+            Ok(client) => Some(client),
+            Err(reason) => {
+                tracing::warn!("{reason} — AI disabled");
+                None
+            }
+        }
+    }
+
+    /// Build a concrete [`LlmProvider`] for `provider_id` + `profile`, using
+    /// `key_override` when supplied (e.g. testing an unsaved key in Preferences)
+    /// and falling back to stored OAuth/keychain/env credentials otherwise.
+    pub fn build_provider_for(
+        provider_id: &str,
+        profile: &crate::settings::ProviderProfile,
+        key_override: Option<&str>,
+    ) -> Result<Arc<dyn LlmProvider>, String> {
+        if profile.model.trim().is_empty() {
+            return Err(format!("provider '{provider_id}' has no model configured"));
+        }
+        let key = key_override
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(std::string::ToString::to_string)
+            .or_else(|| resolve_provider_credential(provider_id));
 
         match profile.codec.as_str() {
             "anthropic" => {
-                // Anthropic authenticates every request — no key means disabled.
-                let key = key?;
-                Some(Arc::new(ClaudeClient::new(
+                let key = key.ok_or_else(|| "no API key set for Claude (Anthropic)".to_string())?;
+                Ok(Arc::new(ClaudeClient::new(
                     &key,
                     &profile.model,
                     profile.max_tokens,
                 )))
             }
             "codex" => {
-                // ChatGPT subscription OAuth → Codex Responses backend.
-                let (access, account_id) = crate::codex_oauth::peek_credential()?;
+                let (access, account_id) = crate::codex_oauth::peek_credential()
+                    .ok_or_else(|| "not signed in with ChatGPT / Codex OAuth".to_string())?;
                 let base = profile.base_url.as_deref();
-                Some(Arc::new(CodexClient::new(
+                Ok(Arc::new(CodexClient::new(
                     &access,
                     &account_id,
                     &profile.model,
@@ -458,22 +478,19 @@ impl AppState {
             }
             "openai" => {
                 let base = profile.base_url.clone().unwrap_or_default();
-                if base.is_empty() {
-                    tracing::warn!("provider '{active}' has no base URL configured — AI disabled");
-                    return None;
+                if base.trim().is_empty() {
+                    return Err(format!(
+                        "provider '{provider_id}' has no base URL configured"
+                    ));
                 }
-                // Key is optional here so local servers (Ollama) work unauthenticated.
-                Some(Arc::new(OpenAiClient::new(
+                Ok(Arc::new(OpenAiClient::new(
                     key.as_deref().unwrap_or(""),
                     &base,
                     &profile.model,
                     profile.max_tokens,
                 )))
             }
-            other => {
-                tracing::warn!("unknown provider codec '{other}' — AI disabled");
-                None
-            }
+            other => Err(format!("unknown provider codec '{other}'")),
         }
     }
 

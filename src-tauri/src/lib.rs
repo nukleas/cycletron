@@ -365,6 +365,7 @@ pub fn run() {
             commands::set_user_settings,
             commands::set_provider_key,
             commands::has_provider_key,
+            commands::test_provider_connection,
             commands::xai_oauth_status,
             commands::xai_oauth_import_grok_build,
             commands::xai_oauth_start_login,

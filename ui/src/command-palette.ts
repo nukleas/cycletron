@@ -240,6 +240,7 @@ const COMMANDS: Item[] = [
     {id: 'cmd.toggle_assist',title: 'Toggle Editor Autocomplete', section: 'Commands',            run: async () => { const e = requireApp().editor; if (!e) throw new Error('The editor is still loading — try again in a moment.'); const on = !e.isAssistEnabled(); e.setAssistEnabled(on); await persistEditorAssist(on); }},
     {id: 'cmd.tempo_up',    title: 'Tempo +1 BPM',          section: 'Commands',                 run: () => adjustBpm(1)},
     {id: 'cmd.tempo_down',  title: 'Tempo −1 BPM',          section: 'Commands',                 run: () => adjustBpm(-1)},
+    {id: 'cmd.link_resync', title: 'Ableton Link: Re-sync to Bar', subtitle: 'snap transport onto the next Link downbeat', section: 'Commands', desktopOnly: true, run: async () => { const r = await requireApp().resyncLinkBar(); if (!r.ok) throw new Error(r.reason ?? 'Could not re-sync Ableton Link.'); }},
     {id: 'cmd.clear_session', title: 'Clear AI Session',    section: 'Commands',                 desktopOnly: true, run: () => clearSession()},
 ];
 
