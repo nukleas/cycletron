@@ -11,9 +11,12 @@ Each release's notes, newest first. Add to `Unreleased` as changes land; `script
 
 ### Assistant
 - **Stop and one-click Undo.** While a reply streams, the Send button becomes **Stop**, cancelling the in-flight request cleanly while keeping any streamed text and completed tool steps. Whenever a turn updates the pattern, its notice carries a one-click **Undo** button.
+- **Connection & tool-support check, plus Gemini and OpenRouter presets.** Preferences → AI adds first-class **Gemini (Google AI)** and **OpenRouter** presets and a **Test connection** button that verifies credentials, latency, and whether the model supports tool calling before starting a session.
 - Fixed ChatGPT/Codex OAuth account-claim parsing, multibyte URL decoding, and lingering callback port binding after login completes.
 
 ### Recording, CLI, and reliability
+- **Seamless Ableton Link bar re-sync.** **Ableton Link: Re-sync to Bar** (in the command palette, Preferences → Ableton Link, and MIDI pad bindings) snaps live playback back onto the next shared Link downbeat without stopping the transport or resetting multi-bar section form.
+- **Modal focus trapping and keyboard menus.** Dialogs trap `Tab` / `Shift+Tab` focus and restore focus on close; the File Explorer context menu supports arrow-key navigation and `treeitem` ARIA expansion states.
 - **Interrupted recording recovery.** On startup, Cycletron checks the last recording directory for orphaned `.part` files left by an unexpected exit and offers to finalize them into playable WAVs.
 - **Windows CLI console output.** `cycletron check`, `export`, `render`, and `help` attach to the parent PowerShell or Command Prompt terminal on Windows while preserving redirected stdout and stderr.
 - Hardened symlink containment across library, snapshot, and sample-pack paths, added `schema_version` envelopes to persisted settings and session files, and moved pack archive scanning off the async runtime.

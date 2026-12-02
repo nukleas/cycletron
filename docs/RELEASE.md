@@ -48,7 +48,7 @@ and the AppImage's embedded zsync update info) skips prereleases.
 | Platform | Artifact | Signing |
 |----------|----------|---------|
 | macOS | universal `.dmg` + `.app` | Developer ID + notarized (app **and** dmg) |
-| Linux | `.AppImage`, `.deb` | unsigned (n/a) |
+| Linux | `.AppImage`, `.deb` (plus `.rpm` on stable `X.Y.Z` tags) | unsigned (n/a) |
 | Windows | NSIS `.exe` | Azure Artifact Signing (`eas-codesigning` / `eas-public-trust`) when active; unsigned fallback otherwise |
 
 macOS signing/notarization runs only for the maintainer: the signing

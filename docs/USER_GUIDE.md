@@ -186,9 +186,11 @@ Save your own work alongside them in the library root (Preferences → Library).
 1. **Enable AI** — click **Enable AI…** in the AI panel or check the consent
    box in Preferences → AI. Until then the panel is inert and no provider is
    ever contacted, regardless of configured keys.
-2. Choose a provider in Preferences: Claude, Grok, Codex (ChatGPT), OpenAI, a
-   local endpoint (Ollama / LM Studio), or a custom OpenAI-compatible URL.
-   Note: local models without tool-calling can chat but can't drive the audio.
+2. Choose a provider in Preferences: Claude, Grok, Codex (ChatGPT), OpenAI,
+   Gemini, OpenRouter, a local endpoint (Ollama / LM Studio), or a custom
+   OpenAI-compatible URL. Click **Test connection** to verify your credentials,
+   round-trip latency, and whether the model supports tool-calling (local models
+   without tool-calling can chat but can't drive the audio).
 3. Sign in: paste an API key (or export the provider env var — e.g.
    `ANTHROPIC_API_KEY` — when developing), **or use OAuth** — Preferences → AI
    offers **Sign in with SuperGrok** and **Sign in with ChatGPT**, which bill
@@ -310,8 +312,10 @@ status line and the Preferences section say why.
 
 Once playing, the two apps free-run against different clocks — Cycletron's
 transport is anchored to its audio device, Link's to the system clock — so they
-drift apart by the difference between those two, slowly. Over a long set you may
-need to stop and start again to re-align.
+drift apart by the difference between those two, slowly. Use **Ableton Link:
+Re-sync to Bar** in the command palette (also in Preferences → Ableton Link or
+bound to a MIDI pad) to snap Cycletron back onto the next shared downbeat
+without stopping playback.
 
 ---
 

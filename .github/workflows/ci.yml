@@ -109,6 +109,24 @@ jobs:
       - name: corpus-check (curated patterns)
         run: cargo run -p corpus-check --locked
 
+  rust-cross-os:
+    name: Rust clippy (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+      - name: cargo clippy (deny warnings)
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
   gate-a-files:
     name: Gate A file checklist
     runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}

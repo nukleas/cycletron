@@ -75,9 +75,9 @@ jobs:
             args: '--target universal-apple-darwin'
             rust-targets: 'aarch64-apple-darwin,x86_64-apple-darwin'
           - platform: ubuntu-22.04
-            # No rpm: the bundler rejects pre-release versions (0.1.0-alpha.N)
-            # in rpm, which allows no '-'. Fedora users take the AppImage.
-            args: '--bundles appimage,deb'
+            # rpm rejects hyphens in pre-release versions (e.g. 1.0.0-rc.1);
+            # stable tags (1.0.0+) build appimage, deb, and rpm automatically.
+            args: ${{ contains(github.ref_name, '-') && '--bundles appimage,deb' || '--bundles appimage,deb,rpm' }}
             rust-targets: ''
           - platform: windows-latest
             # NSIS only: the MSI/WiX target rejects pre-release versions
