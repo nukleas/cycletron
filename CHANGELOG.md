@@ -4,6 +4,8 @@ Each release's notes, newest first. Add to `Unreleased` as changes land; `script
 
 ## Unreleased
 
+## 1.0.0-rc.1 (2026-12-02)
+
 ### Editor
 - **Live dialect warnings with one-click repairs.** Silent `strudel-rs` pitfalls—out-of-range `.pan()`, bare `.scale()` mode names, `.vowel()` letters, `chord()` chains without `.voicing()`, and top-level commas inside `< >`—are underlined as you type, with hover actions to clamp, prefix, convert, or insert `.voicing()`.
 - **Number scrubbing.** `⌥↑` / `⌥↓` (`Alt+↑` / `Alt+↓` on Windows and Linux; hold `⇧` for fine steps) steps numeric literals under the cursor with musical increments tailored to gain, pan, filter cutoff, and tempo.
