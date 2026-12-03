@@ -250,7 +250,7 @@ More verbs (pickOut, pickmodRestart, …) via `list_methods`.
 .decay(t) / .dec(t)            — decay time
 .sustain(n) / .sus(n)          — sustain level
 .release(t) / .rel(t)          — release time
-.adsr(a, d, s, r)              — attack, decay, sustain, release in one call
+.adsr("a:d:s:r")               — attack, decay, sustain, release colon string (e.g. .adsr("0.01:0.2:0.5:0.4"))
 .duration(t) / .dur(t)         — total duration
 ```
 

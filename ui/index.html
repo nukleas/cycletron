@@ -184,6 +184,9 @@
                     <button id="editorMidiBtn" class="copy-btn" data-tooltip="Open MIDI Lab — convert .mid files to Strudel">
                         <span class="btn-text">MIDI</span>
                     </button>
+                    <button id="simplifyBtn" class="copy-btn" data-tooltip="Simplify verbose Strudel syntax (*N, !N, <…>, ranges, Euclidean, chains)">
+                        <span class="btn-text">Simplify</span>
+                    </button>
                     <button id="copyBtn" class="copy-btn" data-tooltip="Copy to clipboard">
                         <span class="btn-text">Copy</span>
                     </button>
@@ -976,6 +979,78 @@
                 <button id="midiLabPreviewBtn">Preview</button>
                 <button id="midiLabOpen">Open in Editor</button>
                 <button id="midiLabSave" class="midi-lab-primary">Save to Library</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Simplify Syntax modal -->
+    <div id="simplifyModal" class="app-modal" hidden role="dialog" aria-modal="true" aria-labelledby="simplifyModalTitle">
+        <div class="app-modal-backdrop"></div>
+        <div class="app-modal-window simplify-modal-window" role="document">
+            <div class="app-modal-header">
+                <span id="simplifyModalTitle">SIMPLIFY SYNTAX</span>
+                <button class="app-modal-close" data-dismiss aria-label="Close"><svg width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><line x1="2" y1="2" x2="10" y2="10"/><line x1="10" y1="2" x2="2" y2="10"/></svg></button>
+            </div>
+            <div class="simplify-modal-body">
+                <p class="simplify-intro">Every rule preserves identical note/drum timing and controls. Uncheck any style you prefer written out explicitly.</p>
+                <div class="simplify-options-grid">
+                    <label class="simplify-opt">
+                        <input type="checkbox" id="simplifyOptRepeats" checked>
+                        <span>
+                            <strong>Repeats &amp; weights</strong>
+                            <small><code>bd bd bd bd</code> → <code>bd*4</code>, <code>c4 c4 c4 g4</code> → <code>c4!3 g4</code>, <code>c4 _ _</code> → <code>c4@3</code></small>
+                        </span>
+                    </label>
+                    <label class="simplify-opt">
+                        <input type="checkbox" id="simplifyOptSlowcat" checked>
+                        <span>
+                            <strong>Slowcat <code>&lt;…&gt;</code> folding</strong>
+                            <small><code>&lt;c2 g2 c2 g2&gt;</code> → <code>&lt;c2 g2&gt;</code>, <code>&lt;[x] [x] [y]&gt;</code> → <code>&lt;[x]!2 [y]&gt;</code></small>
+                        </span>
+                    </label>
+                    <label class="simplify-opt">
+                        <input type="checkbox" id="simplifyOptRanges" checked>
+                        <span>
+                            <strong>Numeric ranges</strong>
+                            <small><code>n("0 1 2 3 4 5 6 7")</code> → <code>n("0 .. 7")</code></small>
+                        </span>
+                    </label>
+                    <label class="simplify-opt">
+                        <input type="checkbox" id="simplifyOptChains" checked>
+                        <span>
+                            <strong>Chains, combinators &amp; <code>.bank()</code></strong>
+                            <small>Strip <code>.fast(1)</code> / overridden controls, fold <code>fastcat</code>/<code>slowcat</code>, lift shared <code>.bank()</code> onto <code>stack()</code></small>
+                        </span>
+                    </label>
+                    <label class="simplify-opt">
+                        <input type="checkbox" id="simplifyOptEuclid">
+                        <span>
+                            <strong>Euclidean rhythms</strong>
+                            <small><code>bd ~ ~ bd ~ ~ bd ~</code> → <code>bd(3,8)</code></small>
+                        </span>
+                    </label>
+                    <label class="simplify-opt">
+                        <input type="checkbox" id="simplifyOptAdsr">
+                        <span>
+                            <strong>Compact <code>.adsr()</code> envelope</strong>
+                            <small><code>.attack(a).decay(d).sustain(s).release(r)</code> → <code>.adsr("a:d:s:r")</code></small>
+                        </span>
+                    </label>
+                </div>
+                <label class="simplify-live-toggle">
+                    <input type="checkbox" id="simplifyOptLiveHints">
+                    <span>Show live simplification hints &amp; 1-click quick-fixes in editor</span>
+                </label>
+                <div class="simplify-preview-header">
+                    <span>Detected in current pattern</span>
+                    <span id="simplifyCount" class="simplify-count">0 changes</span>
+                </div>
+                <div id="simplifyList" class="simplify-list"></div>
+            </div>
+            <div class="app-modal-actions">
+                <button data-dismiss>Close</button>
+                <span class="app-modal-spacer"></span>
+                <button id="simplifyApply" class="app-modal-primary" disabled>Apply</button>
             </div>
         </div>
     </div>

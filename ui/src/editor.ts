@@ -31,6 +31,7 @@ import {
     setAssistEnabledPref,
 } from './editor-completions.js';
 import {lintDialect, stepNumberAt} from './dialect-lint.js';
+import {findSimplifications, loadSimplifyOptions} from './syntax-simplify.js';
 
 // Default pattern to show
 const defaultCode = `// Strudel core runs in Rust/WASM; UI and scheduling are TypeScript
@@ -629,6 +630,19 @@ export class StrudelEditor {
         this.view.dispatch({effects: clearActiveNotes.of(null)});
     }
 
+    /**
+     * Apply one or more character-span edits in a single undoable transaction.
+     */
+    applyChanges(changes: Array<{from: number; to: number; insert: string}>): void {
+        if (changes.length === 0) return;
+        this.view.dispatch({changes});
+    }
+
+    /** Immediately recompute dialect and syntax-simplification diagnostics. */
+    refreshLintNow(): void {
+        this.refreshDiagnostics();
+    }
+
     flashBlock(from: number, to: number): void {
         // Cancel any in-progress flash so rapid Shift-Enters don't pile up.
         if (this._flashTimer !== null) {
@@ -690,7 +704,8 @@ export class StrudelEditor {
 
         if (!this._assistSuspended && isAssistEnabled() && docLen > 0) {
             const code = state.doc.toString();
-            const warnings = lintDialect(code, syntaxTree(state));
+            const tree = syntaxTree(state);
+            const warnings = lintDialect(code, tree);
             for (const w of warnings) {
                 const from = Math.max(0, Math.min(w.from, docLen - 1));
                 const to = Math.max(from + 1, Math.min(w.to, docLen));
@@ -715,6 +730,33 @@ export class StrudelEditor {
                         }]
                         : undefined,
                 });
+            }
+
+            const simplifyOpts = loadSimplifyOptions();
+            if (simplifyOpts.liveHints) {
+                const sims = findSimplifications(code, simplifyOpts, tree);
+                for (const s of sims) {
+                    const from = Math.max(0, Math.min(s.from, docLen - 1));
+                    const to = Math.max(from + 1, Math.min(s.to, docLen));
+                    diagnostics.push({
+                        from,
+                        to,
+                        severity: 'info',
+                        message: `Simplify (${s.rule}): ${s.summary}`,
+                        actions: [{
+                            name: s.after ? `Simplify → ${s.after.slice(0, 32)}` : 'Remove',
+                            apply: (view) => {
+                                view.dispatch({
+                                    changes: {
+                                        from: s.from,
+                                        to: s.to,
+                                        insert: s.after,
+                                    },
+                                });
+                            },
+                        }],
+                    });
+                }
             }
         }
 

@@ -33,6 +33,7 @@ import {fileExplorer} from './file-explorer.js';
 import {helpModal} from './help-modal.js';
 import {preferencesModal, persistEditorAssist} from './preferences.js';
 import {midiLab} from './midi-lab.js';
+import {simplifyEditorNow, simplifyModal} from './simplify-modal.js';
 import {audioRecorder} from './audio-recorder.js';
 import {launchQuantum} from './launch-quantum.js';
 import {checkForUpdates} from './updater.js';
@@ -216,6 +217,8 @@ const COMMANDS: Item[] = [
     {id: 'cmd.export_midi', title: 'Export MIDI…',          section: 'Commands',                 desktopOnly: true, run: () => fileManager.exportMidi()},
     {id: 'cmd.render_video', title: 'Render Video… (open show)', section: 'Commands',            desktopOnly: true, run: () => videoRender.start()},
     {id: 'cmd.midi',        title: 'Open MIDI Lab…',        section: 'Commands',                 desktopOnly: true, run: () => midiLab.openEmpty()},
+    {id: 'cmd.simplify',    title: 'Simplify Syntax…',      subtitle: 'configure options & preview (*N, !N, <…>, ranges, Euclidean, chains)', section: 'Commands', run: () => simplifyModal.open()},
+    {id: 'cmd.simplify_now', title: 'Simplify Syntax Now',  subtitle: 'apply saved simplification options immediately (⌘Z to undo)', section: 'Commands', run: () => { simplifyEditorNow(); }},
     {id: 'cmd.sounds',      title: 'Browse Sounds…',        section: 'Commands', hint: '⌘⇧O',   run: () => soundBrowser.open()},
     {id: 'cmd.samples',     title: 'Samples… (sets & packs)', section: 'Commands',               desktopOnly: true, run: () => samplesModal.open()},
     {id: 'cmd.import_folder', title: 'Import Sample Pack (Folder)…', section: 'Commands',        desktopOnly: true, run: () => packImport.openFolderPicker()},

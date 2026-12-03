@@ -94,6 +94,10 @@ const ACCEPTS: &[Case] = &[
         code: r#"note("c3 e3").s("gm_koto").s("gm_steel_drums").s("gm_piano:7")"#,
         doc: "prompt / list_sounds: all 128 General MIDI voices resolve, incl. gm_piano:n variants",
     },
+    Case {
+        code: r#"note("c3").s("sawtooth").adsr("0.01:0.2:0.5:0.4")"#,
+        doc: "prompt: .adsr(\"a:d:s:r\") takes a colon-separated envelope string",
+    },
 ];
 
 /// Patterns the validator MUST reject (documented as parser gotchas).

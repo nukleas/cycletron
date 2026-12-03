@@ -20,6 +20,7 @@ import {soundsPanel} from './sounds-panel.js';
 import {soundBrowser} from './sound-browser.js';
 import {fileExplorer} from './file-explorer.js';
 import {midiLab} from './midi-lab.js';
+import {simplifyModal} from './simplify-modal.js';
 import {aboutModal} from './about-modal.js';
 import {samplesModal} from './samples-modal.js';
 import {packImport} from './pack-import.js';
@@ -70,6 +71,7 @@ document.addEventListener('DOMContentLoaded', () => {
     // URL, so browsing and previewing work with no Tauri shell at all. Packs,
     // synths and downloaded sets fill in once the backend is there.
     soundBrowser.init();
+    simplifyModal.init();
     void soundsPanel.init();
     void boot();
 });

@@ -439,74 +439,27 @@ pub fn lint_source(code: &str) -> Vec<Finding> {
                 .to_string(),
         });
     }
-    if let Some((raw_lit, shorthand)) = find_redundant_repeat(&stripped) {
+    let sims =
+        crate::simplify::find_simplifications(code, &crate::simplify::SimplifyOptions::default());
+    if !sims.is_empty() {
+        let preview = sims
+            .iter()
+            .take(3)
+            .map(|s| s.summary.as_str())
+            .collect::<Vec<_>>()
+            .join("; ");
+        let more = if sims.len() > 3 {
+            format!(" (+{} more)", sims.len() - 3)
+        } else {
+            String::new()
+        };
         findings.push(Finding {
             severity: "note".to_string(),
             code: "simplify-syntax".to_string(),
-            message: format!(
-                "\"{raw_lit}\" repeats the same step consecutively — consider compacting to \"{shorthand}\"."
-            ),
+            message: format!("Syntax can be simplified ({preview}{more})."),
         });
     }
     findings
-}
-
-/// Detect plain mini-notation strings that write 4+ identical consecutive steps
-/// out by hand (e.g. `"bd bd bd bd"` -> `"bd*4"`, or `"c4 c4 c4 c4 g4"` ->
-/// `"c4!4 g4"`). Skips strings with brackets/alternation/commas so structured
-/// phrasing isn't touched.
-fn find_redundant_repeat(stripped: &str) -> Option<(String, String)> {
-    let bytes = stripped.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'"' {
-            let start = i + 1;
-            let mut end = start;
-            while end < bytes.len() && bytes[end] != b'"' {
-                if bytes[end] == b'\\' {
-                    end += 1;
-                }
-                end += 1;
-            }
-            if end < bytes.len() {
-                let lit = &stripped[start..end];
-                if !lit.contains(['<', '>', '[', ']', '{', '}', ',', '|', '*', '!', '@']) {
-                    let toks: Vec<&str> = lit.split_whitespace().collect();
-                    if toks.len() >= 4 && toks.iter().all(|t| *t != "~") {
-                        if toks.iter().all(|t| *t == toks[0]) {
-                            return Some((lit.to_string(), format!("{}*{}", toks[0], toks.len())));
-                        }
-                        let mut out: Vec<String> = Vec::new();
-                        let mut found_run = false;
-                        let mut k = 0;
-                        while k < toks.len() {
-                            let mut m = k + 1;
-                            while m < toks.len() && toks[m] == toks[k] {
-                                m += 1;
-                            }
-                            let run = m - k;
-                            if run >= 4 {
-                                found_run = true;
-                                out.push(format!("{}!{run}", toks[k]));
-                            } else {
-                                for item in &toks[k..m] {
-                                    out.push((*item).to_string());
-                                }
-                            }
-                            k = m;
-                        }
-                        if found_run {
-                            return Some((lit.to_string(), out.join(" ")));
-                        }
-                    }
-                }
-                i = end + 1;
-                continue;
-            }
-        }
-        i += 1;
-    }
-    None
 }
 
 /// Lint a digest for events that evaluate fine but will be SILENT (or broken)

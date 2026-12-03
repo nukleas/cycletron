@@ -18,6 +18,7 @@ pub mod length;
 pub mod methods;
 pub mod repair;
 pub mod review;
+pub mod simplify;
 pub mod sounds;
 pub mod spectral;
 pub mod spectrum;
@@ -32,6 +33,10 @@ pub use length::{LengthKind, PatternLength, detect_pattern_length};
 pub use methods::{DslSymbol, dsl_symbols, methods_listing};
 pub use repair::{Sanitized, remap_sounds, sanitize_source, sanitize_source_with_catalog};
 pub use review::{ReviewOutcome, review_report};
+pub use simplify::{
+    Simplification, SimplifyOptions, find_simplifications, haps_equivalent, simplify_mini,
+    simplify_source, simplify_source_verified,
+};
 
 #[cfg(test)]
 mod tests {
