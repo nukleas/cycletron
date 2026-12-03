@@ -12,35 +12,40 @@ Website and downloads: [cycletron.naderlabs.io](https://cycletron.naderlabs.io) 
 
 ![Cycletron in action](docs/media/demo.gif)
 
-▶ **[Watch the full 3-minute demo](https://github.com/nukleas/cycletron/releases/download/v0.1.0-alpha.6/cycletron-demo-v0.1.0-alpha.6.mp4)** — sound on.
+▶ **[Watch the trailer](https://www.youtube.com/watch?v=lzR9lrk342Q)** — sound on · **[Try in your browser](https://cycletron.naderlabs.io/play)** · **[More recordings](https://cycletron.naderlabs.io/demos)**
 
 ---
 
 ## What it is
 
 Cycletron is a Tauri v2 desktop app: a live-coding REPL on a pure-Rust audio
-engine (compiled to WASM — no JS in the signal path), with a file library,
-MIDI tools, music-reactive visuals, and an optional AI co-pilot.
+engine (compiled to WASM — no JS in the signal path), with pattern-driven
+visualizers, `.show.toml` music-video direction, MIDI tools, Ableton Link & OSC,
+and an optional AI co-pilot.
 
-- **Play** — evaluate patterns in the editor (⌘↩), transport, BPM, visuals;
-  while a pattern plays, edits apply as you type, with no compile step
-- **MIDI** — file import, MIDI Lab conversion, play-in capture (record a phrase
-  from your controller into a pattern), CC mapping, learnable pads
-- **Library** — save patterns, recents, snapshots, export to WAV / stems / MIDI
-  (MP3 needs `ffmpeg` on PATH)
+- **Play** — evaluate patterns in the editor (⌘↩ / Ctrl+Enter), launch
+  quantization, transport, BPM, live dialect hints, and `Alt+↑↓` number
+  scrubbing; while a pattern plays, edits apply as you type with no compile step
+- **Visuals & Shows** — 20 built-in modes (plus installable visualizer packs),
+  fullscreen Stage Mode (⌘⇧F), and `.show.toml` files that cut cameras,
+  palettes, strobes, code overlays, and title cards per song section — live or
+  rendered to 1080p60 MP4 via `cycletron render`
+- **MIDI & Sync** — MIDI file import/export, MIDI Lab conversion, play-in
+  capture with live synth/GM monitoring, CC mapping, learnable pads, Ableton
+  Link tempo/bar sync, and UDP OSC output
+- **Library & Recording** — save patterns, recents, snapshots, installable
+  sample packs, lossless live WAV capture, and offline WAV / stems / MP3 / MIDI
+  export
 - **AI-friendly** (opt-in, off by default) — Claude / Grok / OpenAI / Codex /
   Gemini / OpenRouter, or any OpenAI-compatible endpoint (Ollama, LM Studio —
   local models without tool-calling can chat but can't drive the audio)
 
 ---
 
-## Status
+## Documentation
 
-**Public alpha** (`0.1.0-alpha`). It works — expect rough edges. The supported
-DSL is a documented subset of web Strudel (see below); issues and patterns are
-welcome.
-
-- **User guide:** [`docs/USER_GUIDE.md`](docs/USER_GUIDE.md) (also Help → User Guide in-app)
+- **User guide:** [`docs/USER_GUIDE.md`](docs/USER_GUIDE.md) (also Help → User Guide in-app, and [cycletron.naderlabs.io/guide](https://cycletron.naderlabs.io/guide))
+- **Show files & video rendering:** [`docs/SHOW_FILES.md`](docs/SHOW_FILES.md) ([cycletron.naderlabs.io/guide/shows](https://cycletron.naderlabs.io/guide/shows))
 - **Dialect differences:** [`docs/DIALECT.md`](docs/DIALECT.md) (Help → Cycletron Dialect)
 - **Supported DSL:** [`docs/STRUDEL_RS_SUPPORTED.md`](docs/STRUDEL_RS_SUPPORTED.md)
 
@@ -156,6 +161,7 @@ See [`docs/RELEASE.md`](docs/RELEASE.md) (updater keys, signing, CI, tags).
 
 | | |
 |--|--|
+| Website | [cycletron.naderlabs.io](https://cycletron.naderlabs.io) |
 | Studio | [naderlabs.io](https://www.naderlabs.io/) |
 | GitHub | [github.com/nukleas/cycletron](https://github.com/nukleas/cycletron) |
 | Engine | [strudel-rs](https://codeberg.org/nukleas/strudel-rs) (pinned crates.io version) |

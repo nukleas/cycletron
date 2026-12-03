@@ -62,8 +62,10 @@ corpus/test_ingest*/
 .grok/
 .playwright-mcp/
 
-# Rendered audio (regenerate with `strudio render` or `cycletron render`)
+# Rendered audio and video (regenerate with `cycletron export` or `cycletron render`)
 /exports/
+/renders/
+ui/shows/renders/
 /Demos/
 
 # User-local sample pack library (installed in-app; contents are

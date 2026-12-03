@@ -3,127 +3,135 @@
 // these section labels. Every section is 4-bar aligned (1 bar = 1.714 s).
 //
 // FORM (1 cycle = 1 bar):
-//   open    4   sub drone, a lone ticking hat, crackle
-//   build   4   kick in, the acid line, its filter opening bar by bar
-//   build2  4   sixteenth hats and rimshots, the acid brighter
-//   listen  4   the floor drops out from under the kick, noise riser
-//   drop    8   full kit, distorted acid, clap
-//   break   4   kick out: pad, acid in the delay
-//   riser   4   snare roll, noise sweep, pitch climb
-//   drop2   8   everything, a second acid layer, stabs
-//   logo    4   one hit on the downbeat, then the room rings out
+//   open    4   sub drone, a lone ticking hat, crackle, distant bells
+//   build   4   909 kick in, evolving 4-bar acid line, filter opening bar by bar
+//   build2  4   sixteenth hats and rimshots, brighter acid turnaround
+//   listen  4   the floor drops out from under the kick, tension riser
+//   drop    8   full 909 kit, distorted acid, stereo octave hook
+//   break   4   kick out: wide F-minor pad, acid in the delay
+//   riser   4   snare roll, noise sweep, 4-bar pitch climb
+//   drop2   8   everything, dual acid + high stabs, half-bar visual cuts
+//   logo    4   downbeat impact, bell shimmer, and room ring-out
 
 setbpm(140);
 
 "<open build build2 listen drop@2 break riser drop2@2 logo>".slow(4).pickRestart({
   // OPEN
   open: stack(
-    note("f1").s("sine").attack(1.2).release(2).lpf(160).gain(0.7),
-    s("~ ~ ~ hh").gain(0.3).hpf(7000).room(0.4).pan(0.62),
-    s("crackle*4").gain(0.12).hpf(3000).pan(0.35),
-    note("<~ ~ [~ ~ ~ f5] [~ ~ c6 ~]>").s("wt_bell").decay(0.2).sustain(0)
-      .delay(0.4).delaytime(0.3214).delayfeedback(0.5).room(0.6).gain(0.22).pan(0.7)
+    note("<f1 f1 db1 c1>").s("sine").attack(0.9).release(1.8).lpf(150).gain(0.55),
+    s("~ ~ ~ hh").bank("RolandTR909").gain(0.28).hpf(6500).room(0.4).pan(0.62),
+    s("crackle*4").gain(0.14).hpf(3200).pan(0.35),
+    note("<[~ ~ ~ f5] [~ ~ c6 ~] [~ ab5 ~ g5] [~ ~ c6 f6]>").s("wt_bell")
+      .decay(0.24).sustain(0).delay(0.4).delaytime(0.3214).delayfeedback(0.5)
+      .room(0.65).gain(0.22).pan(0.68)
   ),
 
   // BUILD A
   build: stack(
-    s("bd*4").gain(0.9).dist(0.4).lpf(2600),
-    note("f1*4").s("sine").attack(0.001).decay(0.3).sustain(0).release(0.35)
-      .lpf(200).dist(0.45).gain(0.55),
-    s("<[~ hh ~ hh] [~ hh ~ hh] [hh*8] [hh*8]>").gain(0.3).hpf(7000).pan(0.4),
-    note("f2 f2 f3 f2 ab2 f2 c3 f2 f2 eb3 f2 f3 gb2 f2 c3 f2")
-      .s("sawtooth").hpf(120).lpf("<500 700 900 1200>").resonance(14)
-      .decay(0.14).sustain(0.05).dist(0.35).gain(0.5).pan(0.45)
+    s("bd*4").bank("RolandTR909").gain(0.76).dist(0.3).lpf(2800),
+    note("~ f1 ~ f1 ~ f1 ~ <f1 c2>").s("sine")
+      .decay(0.22).sustain(0).lpf(190).dist(0.35).gain(0.42),
+    s("<[~ hh ~ hh] [~ hh ~ [hh hh]] [hh*8] [hh*8]>")
+      .bank("RolandTR909").gain(0.28).hpf(6800).pan(0.4),
+    note("<[f2 f2 f3 f2 ab2 f2 c3 f2] [f2 eb3 f2 f3 db3 c3 ab2 g2] [f2 c3 f3 f2 ab2 c3 eb3 f3] [db3 c3 bb2 ab2 g2 c3 e3 f3]>")
+      .s("sawtooth").hpf(130).lpf("<650 950 1350 1850>")
+      .resonance(13).decay(0.14).sustain(0.05).dist(0.3).gain(0.42)
   ),
 
   // BUILD B
   build2: stack(
-    s("bd*4").gain(0.95).dist(0.45).lpf(3000),
-    note("f1*4").s("sine").attack(0.001).decay(0.3).sustain(0).release(0.35)
-      .lpf(210).dist(0.5).gain(0.55),
-    s("hh*16").gain("0.22 0.35 0.26 0.4").hpf(7000).pan(0.35),
-    s("~ rim ~ ~ rim ~ ~ rim").gain(0.3).hpf(1800).room(0.15).pan(0.65),
-    note("f2 f2 f3 f2 ab2 f2 c3 f2 f2 eb3 f2 f3 gb2 f2 c3 f2")
-      .s("sawtooth").hpf(120).lpf("<1500 1900 2400 3000>").resonance(16)
-      .decay(0.14).sustain(0.05).dist(0.4).gain(0.52).pan(0.45)
+    s("bd*4").bank("RolandTR909").gain(0.8).dist(0.35).lpf(3200),
+    note("~ f1 ~ f1 ~ f1 ~ <f1 c2>").s("sine")
+      .decay(0.22).sustain(0).lpf(200).dist(0.4).gain(0.42),
+    s("hh*16").bank("RolandTR909").gain("0.2 0.34 0.24 0.38").hpf(6800).pan(0.35),
+    s("~ rim ~ ~ rim ~ ~ <rim [rim rim]>")
+      .bank("RolandTR909").gain(0.28).hpf(1800).room(0.15).pan(0.65),
+    note("<[f2 f2 f3 f2 ab2 f2 c3 f2 f2 eb3 f2 f3 db3 c3 ab2 g2] [f2 c3 f3 f2 ab2 c3 eb3 f3 g3 f3 eb3 c3 db3 c3 ab2 g2] [f2 f2 f3 eb3 c3 ab2 f2 c3 db3 f3 eb3 c3 g2 ab2 bb2 c3] [f3 eb3 c3 ab2 f3 eb3 c3 ab2 db3 c3 bb2 ab2 g2 c3 e3 f3]>")
+      .s("sawtooth").hpf(130).lpf("<1900 2400 3000 3800>")
+      .resonance(15).decay(0.14).sustain(0.05).dist(0.35).gain(0.45)
   ),
 
   // LISTEN — the floor drops out from under the kick
   listen: stack(
-    s("bd*4").gain(0.85).lpf("<900 700 500 300>"),
-    s("hh*16").gain(0.2).hpf(8000).pan(0.4),
-    note("f2 f2 f3 f2 ab2 f2 c3 f2 f2 eb3 f2 f3 gb2 f2 c3 f2")
-      .s("sawtooth").hpf(200).lpf(sine.range(400, 3500).fast(2)).resonance(20)
-      .decay(0.14).sustain(0.05).dist(0.3).gain(0.45)
-      .delay(0.3).delaytime(0.3214).delayfeedback(0.35).pan(0.5),
-    s("white*16").hpf(saw.range(400, 9000).slow(4)).gain(saw.range(0.02, 0.22).slow(4)).pan(0.5)
+    s("<[bd*4] [bd*4] [bd ~ bd ~] [bd ~ ~ ~]>").bank("RolandTR909")
+      .gain(0.68).hpf("<80 140 220 320>").lpf("<1400 1000 750 500>"),
+    s("hh*8").bank("RolandTR909").gain(0.22).hpf(7500).pan(0.4),
+    note("<[f3 ~ ab3 f3 c4 ~ eb4 c4] [db4 ~ c4 ab3 g3 ~ ab3 bb3] [c4 ~ eb4 c4 f4 ~ eb4 c4] [g4 ~ f4 e4 c4 ~ ~ ~]>")
+      .s("sawtooth").hpf(240).lpf(sine.range(700, 4200).fast(2)).resonance(16)
+      .decay(0.15).sustain(0.04).dist(0.28).gain(0.38)
+      .delay(0.32).delaytime(0.3214).delayfeedback(0.38).pan(0.5),
+    s("white*8").hpf(saw.range(800, 9000).slow(4)).gain(saw.range(0.03, 0.22).slow(4)).pan(0.5)
   ),
 
   // DROP 1
   drop: stack(
-    s("bd*4").gain(1.0).dist(0.6).lpf(3500),
-    note("f1*4").s("sine").attack(0.001).decay(0.32).sustain(0).release(0.4)
-      .lpf(230).dist(0.6).room(0.4).roomsize(0.8).gain(0.6),
-    s("~ cp ~ cp").gain(0.7).hpf(1000).dist(0.2).room(0.2),
-    s("~ oh ~ oh").gain(0.4).hpf(4500).pan(0.62),
-    s("hh*16").gain("0.25 0.42 0.3 0.46").hpf(7000).pan(0.32),
-    s("~ rim ~ ~ rim ~ ~ rim").gain(0.34).hpf(1800).dist(0.25).room(0.12).pan(0.68),
-    s("<[~ ~ ~ ~] [~ ~ ~ [ht mt]]>").gain(0.35).crush(6).hpf(700).pan(0.6),
-    note("<[f2 f2 f3 f2 ab2 f2 c3 f2 f2 eb3 f2 f3 gb2 f2 c3 f2] [f2 f2 f3 f2 ab2 f2 c3 f2 db3 c3 ab2 f2 gb2 f2 eb3 c3]>")
-      .s("superzow").hpf(160).lpf(sine.range(700, 5200).slow(4)).resonance(19)
-      .decay(0.16).sustain(0.08).dist(0.55).gain(0.62).pan(0.45)
+    s("bd*4").bank("RolandTR909").gain(0.82).dist(0.42).lpf(3800),
+    note("~ f1 ~ f1 ~ f1 ~ <c2 ab1>").s("sine").attack(0.005).decay(0.24).sustain(0)
+      .release(0.2).lpf(210).dist(0.42).gain(0.44),
+    s("~ cp ~ cp").bank("RolandTR909").gain(0.54).hpf(1100).dist(0.18).room(0.2),
+    s("~ oh ~ oh").bank("RolandTR909").gain(0.34).hpf(4800).pan(0.64),
+    s("hh*16").bank("RolandTR909").gain("0.2 0.36 0.24 0.4").hpf(7000).pan(0.32),
+    s("~ rim ~ ~ rim ~ ~ rim").bank("RolandTR909").gain(0.26).hpf(1900).room(0.12).pan(0.68),
+    note("<[f2 f2 f3 f2 ab2 f2 c3 f2 f2 eb3 f2 f3 db3 c3 ab2 g2] [f2 f2 f3 f2 ab2 c3 eb3 f3 db3 c3 ab2 f2 g2 ab2 bb2 c3] [f2 f3 eb3 f2 ab2 f2 c3 f2 db3 f3 eb3 c3 ab2 g2 f2 c3] [ab2 c3 f3 eb3 db3 c3 ab2 f2 g2 bb2 c3 e3 f3 c3 ab2 g2]>")
+      .s("superzow").hpf(160).lpf(sine.range(950, 5200).slow(4)).resonance(17)
+      .decay(0.15).sustain(0.07).dist(0.42).gain(0.46).pan(0.44),
+    note("<[f4 ~ ab4 ~ c5 ~ eb5 c5] [f4 ~ ab4 c5 db5 ~ c5 bb4] [ab4 ~ c5 ~ f5 ~ eb5 c5] [g5 ~ f5 e5 c5 ~ ab4 g4]>")
+      .s("supersaw").hpf(600).lpf(4800).decay(0.14).sustain(0).release(0.08)
+      .delay(0.28).delaytime(0.1607).delayfeedback(0.32).room(0.3).gain(0.26).pan(0.66)
   ),
 
   // BREAK
   break: stack(
-    note("<[f3, ab3, c4, eb4] [f3, ab3, c4, eb4] [db3, f3, ab3, c4] [eb3, gb3, bb3, db4]>")
-      .s("supersaw").attack(0.6).release(2.5).lpf(1000).gain(0.2).room(0.8).roomsize(0.9),
-    note("f1").s("sine").attack(0.5).release(2).lpf(150).gain(0.35),
-    note("f2 ~ f3 ~ ab2 ~ c3 ~ ~ ~ ~ ~ ~ ~ ~ ~")
-      .s("sawtooth").lpf(1400).resonance(18).decay(0.15).sustain(0)
-      .delay(0.55).delaytime(0.3214).delayfeedback(0.6).room(0.5).gain(0.25).pan(0.55),
-    note("<f5 ~ c6 ~>").s("wt_bell").room(0.8).gain(0.18).pan(0.3)
+    note("<[f3, ab3, c4, eb4] [db3, f3, ab3, c4] [bb2, db3, f3, ab3] [c3, e3, g3, bb3]>")
+      .s("supersaw").attack(0.55).release(2.4).lpf(1400).gain(0.22).room(0.8).roomsize(0.9),
+    note("<f1 db1 bb0 c1>").s("sine").attack(0.4).release(1.9).lpf(150).gain(0.34),
+    note("<[f3 ~ c4 ~ ab3 ~ g3 ~] [db3 ~ ab3 ~ f3 ~ eb3 ~] [bb2 ~ f3 ~ db3 ~ c3 ~] [c3 ~ g3 ~ e3 ~ c4 ~]>")
+      .s("sawtooth").hpf(200).lpf(1800).resonance(14).decay(0.16).sustain(0)
+      .delay(0.5).delaytime(0.3214).delayfeedback(0.55).room(0.5).gain(0.24).pan(0.56),
+    note("<[f5 ~ c6 ~] [~ ab5 ~ eb6] [db5 ~ f5 ~] [g5 ~ c6 e6]>")
+      .s("wt_bell").room(0.8).gain(0.2).pan(0.32)
   ),
 
   // RISER
   riser: stack(
-    s("<sd*4 sd*8 sd*16 [sd*16, sd*32]>").gain(saw.range(0.3, 1.0).slow(4)).hpf(900).dist(0.2).pan(0.5),
-    s("bd*4").gain(saw.range(0.6, 1.0).slow(4)).lpf(saw.range(300, 3000).slow(4)),
-    s("white*16").hpf(saw.range(300, 10000).slow(4)).gain(saw.range(0.05, 0.5).slow(4)),
-    note("<f2*16 ab2*16 bb2*16 c3*16>").s("sawtooth")
-      .lpf(saw.range(500, 6000).slow(4)).resonance(20).decay(0.12).sustain(0.05)
-      .dist(0.45).gain(0.6)
+    s("<sd*4 sd*8 sd*16 [sd*16, rim*8]>").bank("RolandTR909")
+      .gain(saw.range(0.26, 0.72).slow(4)).hpf(950).dist(0.18).pan(0.5),
+    s("bd*4").bank("RolandTR909").gain(saw.range(0.5, 0.8).slow(4)).lpf(saw.range(450, 3200).slow(4)),
+    s("white*16").hpf(saw.range(600, 9500).slow(4)).gain(saw.range(0.04, 0.32).slow(4)),
+    note("<[f2 f2 ab2 c3]*4 [g2 g2 bb2 db3]*4 [ab2 ab2 c3 eb3]*4 [c3 e3 g3 c4]*4>")
+      .s("sawtooth").hpf(180).lpf(saw.range(700, 5800).slow(4)).resonance(17)
+      .decay(0.12).sustain(0.04).dist(0.35).gain(0.44)
   ),
 
   // DROP 2
   drop2: stack(
-    s("bd*4").gain(1.0).dist(0.65).lpf(3800),
-    note("f1*4").s("sine").attack(0.001).decay(0.32).sustain(0).release(0.4)
-      .lpf(240).dist(0.6).room(0.4).roomsize(0.8).gain(0.6),
-    s("~ cp ~ cp").gain(0.75).hpf(1000).dist(0.25).room(0.25),
-    s("~ ~ sd ~").gain(0.5).hpf(1400).dist(0.3),
-    s("~ oh ~ oh").gain(0.45).hpf(4500).pan(0.62),
-    s("hh*16").gain("0.28 0.45 0.32 0.5").hpf(7000).pan(0.32),
-    s("rd*4").gain(0.22).hpf(5000).pan(0.75),
-    s("~ rim ~ ~ rim ~ ~ rim").gain(0.36).hpf(1800).dist(0.3).room(0.12).pan(0.68),
-    s("<[~ ~ ~ [~ mt]] [~ ~ ~ [ht mt]]>").gain(0.38).crush(6).hpf(700).pan(0.6),
-    note("<[f2 f2 f3 f2 ab2 f2 c3 f2 f2 eb3 f2 f3 gb2 f2 c3 f2] [f2 f2 f3 f2 ab2 f2 c3 f2 db3 c3 ab2 f2 gb2 f2 eb3 c3]>")
-      .s("superzow").hpf(160).lpf(sine.range(900, 6000).slow(2)).resonance(20)
-      .decay(0.16).sustain(0.08).dist(0.6).gain(0.62).pan(0.4),
-    note("<[f4 ~ f4 ab4 ~ c5 ~ eb5] [f4 ~ f4 ab4 ~ db5 c5 ~]>")
-      .s("supersquare").decay(0.1).sustain(0).release(0.06)
-      .lpf(3200).resonance(8).dist(0.35)
-      .delay(0.25).delaytime(0.1607).delayfeedback(0.3).gain(0.36).pan(0.68)
+    s("bd*4").bank("RolandTR909").gain(0.84).dist(0.45).lpf(4000),
+    note("~ f1 ~ f1 ~ f1 ~ <c2 db2>").s("sine").attack(0.005).decay(0.24).sustain(0)
+      .release(0.2).lpf(220).dist(0.45).gain(0.44),
+    s("~ cp ~ cp").bank("RolandTR909").gain(0.56).hpf(1100).dist(0.2).room(0.24),
+    s("~ oh ~ oh").bank("RolandTR909").gain(0.36).hpf(4800).pan(0.62),
+    s("hh*16").bank("RolandTR909").gain("0.22 0.38 0.26 0.42").hpf(7000).pan(0.32),
+    s("rd*4").bank("RolandTR909").gain(0.2).hpf(5200).pan(0.74),
+    s("~ rim ~ ~ rim ~ ~ <rim [ht mt]>").bank("RolandTR909")
+      .gain(0.28).hpf(1800).dist(0.2).room(0.12).pan(0.68),
+    note("<[f2 f2 f3 f2 ab2 f2 c3 f2 f2 eb3 f2 f3 db3 c3 ab2 g2] [f2 c3 f3 f2 ab2 c3 eb3 f3 g3 f3 eb3 c3 db3 c3 ab2 g2] [db2 db3 ab2 db2 f2 db3 ab2 c3 bb1 bb2 f2 bb1 g2 ab2 bb2 c3] [f2 f3 c3 f2 ab2 f3 eb3 c3 db3 c3 bb2 ab2 g2 c3 e3 f3]>")
+      .s("superzow").hpf(160).lpf(sine.range(1100, 5800).slow(2)).resonance(18)
+      .decay(0.15).sustain(0.07).dist(0.45).gain(0.46).pan(0.4),
+    note("<[f4 ~ f4 ab4 ~ c5 ~ eb5] [g4 ~ ab4 c5 ~ f5 eb5 c5] [db5 ~ c5 ab4 ~ f4 ab4 c5] [g5 ~ f5 e5 c5 g4 ab4 c5]>")
+      .s("supersquare").hpf(700).decay(0.11).sustain(0).release(0.06)
+      .lpf(4200).resonance(8).dist(0.28)
+      .delay(0.25).delaytime(0.1607).delayfeedback(0.3).gain(0.3).pan(0.68)
   ),
 
-  // LOGO — one hit, then the room rings out
+  // LOGO — downbeat impact, bell shimmer, and room ring-out
   logo: stack(
-    s("<[bd, cr] ~ ~ ~>").gain(1.0).dist(0.5).room(0.6).roomsize(0.95),
-    note("<f1 ~ ~ ~>").s("sine").attack(0.001).decay(2.5).sustain(0).release(2)
-      .lpf(200).dist(0.5).gain(0.8),
-    note("<[f3, ab3, c4, f4] ~ ~ ~>").s("superzow").attack(0.001).decay(1.8).sustain(0)
-      .lpf(2400).resonance(6).dist(0.4).room(0.8).roomsize(0.95).gain(0.4),
-    note("<~ ~ ~ [~ ~ ~ [f5 c6]]>").s("wt_bell").delay(0.5).delaytime(0.3214)
-      .delayfeedback(0.5).room(0.7).gain(0.22).pan(0.6)
+    s("<[bd, cr] ~ ~ ~>").bank("RolandTR909").gain(0.84).dist(0.35).room(0.65).roomsize(0.95),
+    note("<f1 ~ ~ ~>").s("sine").attack(0.005).decay(2.6).sustain(0).release(2.2)
+      .lpf(180).dist(0.35).gain(0.62),
+    note("<[f3, ab3, c4, f4] ~ ~ ~>").s("superzow").attack(0.005).decay(2.2).sustain(0)
+      .lpf(2600).resonance(6).dist(0.3).room(0.85).roomsize(0.95).gain(0.36),
+    note("<[~ ~ c5 f5] [ab5 ~ g5 ~] [f5 ~ c5 ~] [~ ~ ~ f6]>").s("wt_bell")
+      .decay(0.4).sustain(0).delay(0.5).delaytime(0.3214).delayfeedback(0.5)
+      .room(0.8).gain("<0.22 0.18 0.14 0.12>").pan(0.6)
   )
 })

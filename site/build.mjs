@@ -40,7 +40,7 @@ const page = (opts) => emit(opts.path, layout({release, ...opts}));
 
 // ---- shared pieces --------------------------------------------------------
 
-const DEMO = {id: '1m3TWwgyf8Y', title: 'Cycletron: Desktop Strudel-RS Demo'};
+const DEMO = {id: 'lzR9lrk342Q', title: 'Cycletron - Strudel.rs/Show Files Trailer'};
 
 /**
  * A YouTube video that loads only when clicked (site.js swaps in the player);
@@ -118,8 +118,8 @@ page({
 <section class="demo">
   ${youtube(DEMO)}
   <p class="caption">
-    The demo from the first public release. Patterns run on strudel-rs, a
-    Rust engine compiled to WebAssembly; Cycletron is not affiliated with the
+    A show file edited live over a running pattern. Patterns run on strudel-rs,
+    a Rust engine compiled to WebAssembly; Cycletron is not affiliated with the
     Strudel project. <a href="/demos">More recordings</a>
   </p>
 </section>
