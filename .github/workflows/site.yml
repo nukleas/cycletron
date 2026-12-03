@@ -4,8 +4,8 @@ name: Site
 # cycletron-site.
 #
 # Triggers:
-# - Automatically when a GitHub release is PUBLISHED (checkout + downloads pinned
-#   to that release tag).
+# - Automatically when a GitHub release is PUBLISHED (builds from master with
+#   downloads and changelog pinned to that release tag).
 # - Automatically on pushes to master that touch site/, ui/ (/play), corpus/, or
 #   the published guide/README docs (checkout at master; download buttons point
 #   to the latest published GitHub release).
@@ -43,7 +43,7 @@ jobs:
     runs-on: ubuntu-latest
     env:
       SITE_TAG: ${{ github.event.release.tag_name || inputs.tag || '' }}
-      SITE_REF: ${{ github.event.release.tag_name || inputs.tag || 'master' }}
+      SITE_REF: ${{ inputs.tag || 'master' }}
       GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       CYCLETRON_PACKS: ${{ github.workspace }}/cycletron-packs
       VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
