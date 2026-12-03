@@ -30,11 +30,11 @@
   "dependencies": {
     "@codemirror/lang-javascript": "^6.2.1",
     "@codemirror/legacy-modes": "^6.5.5",
-    "@codemirror/lint": "^6.0.0",
-    "@lezer/common": "^1.5.5",
+    "@codemirror/lint": "^6.9.8",
+    "@lezer/common": "^1.5.7",
     "@lezer/highlight": "^1.2.5",
-    "@lezer/javascript": "^1.5.6",
-    "@tauri-apps/api": "^2.12.4",
+    "@lezer/javascript": "^1.5.7",
+    "@tauri-apps/api": "^2.13.0",
     "@tauri-apps/plugin-dialog": "^2.8.4",
     "@tauri-apps/plugin-global-shortcut": "^2.4.1",
     "@tauri-apps/plugin-notification": "^2.8.1",
@@ -43,15 +43,15 @@
     "@tauri-apps/plugin-updater": "^2.14.1",
     "codemirror": "^6.0.1",
     "coi-serviceworker": "^0.1.7",
-    "marked": "^18.2.0",
+    "marked": "^18.3.0",
     "smol-toml": "^1.9.1"
   },
   "devDependencies": {
-    "oxlint": "^1.93.0",
-    "playwright": "^1.65.0",
+    "oxlint": "^1.95.0",
+    "playwright": "^1.65.1",
     "typescript": "^7.0.2",
     "unplugin-inline-enum": "^0.8.4",
-    "vite": "^8.3.8",
+    "vite": "^8.4.0",
     "vite-plugin-tsc": "^0.1.1"
   },
   "workspaces": [
