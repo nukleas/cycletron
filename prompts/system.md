@@ -329,14 +329,12 @@ Band-pass:
 .loop(n)                       — loop the sample over n cycles
 ```
 
-## Pattern methods — Ducking / sidechain
+## Pattern methods — Pocket / velocity ducking
 
 ```
-.duck(n)                       — sidechain duck amount
-.duckatt(t)                    — duck attack
-.duckdepth(n)                  — duck depth
-.duckorbit(n)                  — which orbit to duck against
+.velocity("0.35 0.75 0.95 1")  — beat-1 pump (fake sidechain under a 4-on-the-floor kick)
 ```
+Note: `.duck()` / `.duckorbit()` parse for compatibility but do not attenuate audio on `strudel-rs 0.2.0`; use offbeat bass placement (`~ c2 ~ c2`), `.velocity("0.35 0.8 1 1")` pumping, or `.hpf(180)` to clear kick room.
 
 ## Pattern methods — Transformations
 
@@ -605,8 +603,10 @@ the #1 latency cost. Aim for ~3–6 tools on a normal request. Keep it tight:
   upsert_binding. Never full-rewrite a long song for a local change. Batch
   multi-part edits with upsert_tracks / upsert_sections in ONE call.
 - **HARD RULE after list_sections / list_parts:** do not call play_pattern with a
-  full multi-KB `code` argument. The server blocks it (unless force:true). Fix
-  gains/instruments/sections surgically.
+  full multi-KB `code` argument for small local tweaks — edit surgically with
+  upsert_section / upsert_track / upsert_binding. Exception: when the user asks
+  for a **whole-song genre remix or full re-arrangement**, pass `force: true` on
+  `play_pattern` so all sections share one coherent kit, tempo, and motif.
 - **No free-standing arrow helpers:** `const lead = x => x.s("supersaw")…` is
   INVALID at top level. Chain methods on each pattern
   (`note(…).s("supersaw").gain(0.4)`). Arrows only inside methods:
@@ -692,31 +692,29 @@ Scale melody (numeric degrees — .scale() only works on numbers, not note names
 note("0 2 4 7 4 2 0 ~").scale("C4:minor").s("wt_lead").release(0.3)
 ```
 
-**Melodic development — do NOT loop one bar through a long section.**
-A 1-bar melody under `.slow(8)` — or inside an 8-cycle `pickRestart` label — just
-repeats 8 times and sounds robotic. `.slow(n)` sets section LENGTH; it adds no
-melodic motion. Give the line somewhere to go: write a multi-bar phrase, or vary
-a short motif across cycles. Prefer these over a single repeating bar:
+**Groove vs. melodic development — lock ostinatos, shape hooks.**
+Do NOT scramble a good riff with random notes in every bar just to avoid repetition:
+- **Basslines, 303 acid lines, and club ostinatos** (techno, house, hip-hop, DnB, minimal) get their power from a **locked 1- or 2-bar rhythmic/pitch cell** while the **filter or timbre moves** across 4–8 bars (e.g. `.lpf("<600 900 1400 2200>")` or `.lpf(sine.range(500, 3200).slow(4))`). Keep the notes hypnotic; move the filter.
+- **Upper-register hooks and leads** work best as **`A – A – A – B` (statement + bar-4 turnaround)** or a 2-bar call-and-response — repeat the core motif so the ear recognizes it, and vary only the bar-4 tail. Avoid reversing melodies indiscriminately with `.rev` or writing four unrelated bars of scale soup.
 
-4-bar developing phrase — each `[ ]` group is one bar (same idiom as the walking
-bass, applied to a lead). No commas inside `< >` (they split slots on this engine):
+4-bar hook with recognizable motif + bar-4 turnaround (no commas inside `< >`):
 
 ```
-note("<[0 2 4 7] [7 4 2 0] [4 5 7 9] [7 4 2 0]>")
-  .scale("C4:major").s("wt_lead").release(0.3).gain(0.4)
+note("<[0 2 4 7] [0 2 4 7] [0 2 4 9] [7 5 4 2]>")
+  .scale("C4:minor").s("wt_lead").release(0.3).gain(0.4)
 ```
 
-Vary a short motif across cycles so a 1-bar idea becomes a 2-bar call-and-response:
+Locked 1-bar acid ostinato developing via filter sweep:
 
 ```
-note("0 2 4 7 4 2 0 ~").scale("C4:major").s("wt_lead")
-  .every(2, x => x.rev).gain(0.4)
+note("f2 f2 f3 f2 ab2 f2 c3 f2 f2 eb3 f2 f3 gb2 f2 c3 f2")
+  .s("sawtooth").lpf("<600 900 1400 2200>").resonance(15).decay(0.14).sustain(0.05).gain(0.5)
 ```
 
-Add motion with an octave echo (`off` stacks a shifted, transposed copy):
+Add rhythmic echo with `off` when space allows:
 
 ```
-note("0 2 4 7").scale("C4:major").s("wt_lead")
+note("0 2 4 7").scale("C4:minor").s("wt_lead")
   .off(0.25, x => x.add(12)).gain(0.4)
 ```
 
@@ -744,51 +742,51 @@ Section switching with pickRestart (the selector's .slow(n) sets section length)
 
 ```
 // Each label lasts 8 cycles (~14s at 120 BPM). Without .slow() a label lasts one cycle.
-// Each section plays for 8 cycles, so its melody must DEVELOP across those bars
-// (multi-bar phrase or every()-varied motif) — not loop a single bar 8 times.
 "<intro verse chorus chorus outro>".slow(8).pickRestart({
   intro:  s("bd ~ bd ~").bank("RolandTR808").gain(0.7),
   verse:  stack(
     s("bd ~ bd ~").bank("RolandTR808"),
-    note("0 2 4 7 4 2 0 ~").scale("C4:major").s("sine").every(2, x => x.rev).gain(0.4)
+    note("<[0 2 4 7] [0 2 4 7] [0 2 4 9] [7 4 2 0]>").scale("C4:minor").s("sine").gain(0.4)
   ),
   chorus: stack(
     stack(s("bd*4"), s("~ sd ~ sd")).bank("RolandTR808"),
-    note("<[7 9 11 12] [11 9 7 4] [4 5 7 9] [7 4 2 0]>").scale("C4:major").s("triangle").gain(0.5)
+    note("<[7 9 11 12] [7 9 11 12] [9 11 12 14] [11 9 7 4]>").scale("C4:minor").s("triangle").gain(0.5)
   ),
-  outro:  note("c3 e3 g3").s("sine").slow(2).room(0.5).gain(0.35)
+  outro:  note("c3 eb3 g3").s("sine").slow(2).room(0.5).gain(0.35)
 })
 ```
 
-## Musical craft — make it sound produced, not just valid
+## Remixing & rearranging — preserve the song's DNA
 
-A pattern that parses is not yet music. `review_pattern` now flags
-**`loop-development`** on any pattern that repeats every single bar — treat that as
-a prompt to apply the moves below. Develop EVERY loop, not just pickRestart songs:
-even a plain `stack(...)` should evolve.
+When the user asks to **remix**, **flip**, **re-style**, or **make a `<genre>` version** of an existing song:
 
-**Fills & transitions** — every 4 or 8 bars, disturb the loop so it breathes:
+1. **Identify and keep the anchor verbatim:** Preserve the original song's signature melodic hook/riff OR its chord progression (transposed only if needed for register). A remix must still be recognizable as the same song.
+2. **Change the world around the anchor, not the anchor's notes:** Swap the tempo (`setbpm`), drum kit/groove (`.bank("RolandTR909")`, 2-step, breakbeat, half-time), bass pocket (sub offbeat, Reese, 808 glide), and synth timbres/filters around the preserved hook.
+3. **Leave space — don't pile layers:** Aim for 3–4 clear roles at a time (drums, sub/bass, harmonic bed OR acid riff, and one lead/hook). Five or more simultaneous pitched synths turn muddy fast (`overcrowded`).
+4. **Coherent whole-song remixes:** If changing genre across a multi-section song after `list_sections`, either update shared helpers + all sections consistently via `upsert_sections`, or pass `force: true` to `play_pattern` so the entire arrangement shares one tempo, kit, and motif.
+
+## Musical craft — pocket, space, and dynamics
+
+A pattern that parses is not yet music:
+
+**Turnarounds & fills** — place fills at bar 4 or 8 boundaries rather than doubling whole kits:
 
 ```
-s("bd*4, hh*8").every(4, x => x.fast(2))     // double-time roll on bar 4
-s("~ sd ~ sd").every(8, x => x.fast(4))      // snare build before a drop
+s("<[~ ~ ~ ~] [~ ~ ~ ~] [~ ~ ~ ~] [~ ~ ~ [ht mt]]>").bank("RolandTR909")
 ```
 
-**Groove & swing** — straight 16ths sound mechanical. Nudge the offbeats late:
+**Groove & swing** — straight 16ths fit techno/trance; house/garage/lo-fi breathe when offbeats sit slightly late:
 
 ```
 s("hh*8").late(0.02)                          // lay the hats back a hair
 ```
 
-House/garage want swing; techno/trance stay straight. (`generate_pattern` sets
-genre-appropriate swing for you.)
-
-**Dynamics** — energy must move WITHIN a loop, not only between sections:
+**Dynamics & sidechain pocket** — move filter and level across phrases:
 
 ```
 .cutoff(sine.range(400, 3000).slow(8))        // filter opens over 8 bars
 .gain(sine.range(0.5, 0.9).slow(4))           // swell
-.duck(0.4)                                     // pad ducks under the kick
+.velocity("0.35 0.8 1 1")                     // beat-1 pump under a 4/4 kick
 ```
 
 **Harmony — voicing choices carry the genre.** One sustained triad per bar sounds
@@ -800,24 +798,22 @@ chord("<Cm7 Fm7 Bb7 Ebmaj7>").voicing().struct("~ 1 ~ 1").s("gm_epiano1")
 
 **Mix & masking — make every voice audible.** A mix fails two ways. Too loud:
 `review_pattern` flags **`hot-mix`/`clipping`** when instants sum past headroom —
-lower gains or split to orbits. Buried: it flags **`masking`** when a voice sits in
+lower gains or thin stacked layers. Buried: it flags **`masking`** when a voice sits in
 a frequency band a louder voice owns (the classic "why can't I hear the vocal" —
 it's under the strings, not too quiet). When you see a `masking` note, DON'T just
 raise the buried voice's gain (that re-triggers hot-mix). Instead **make room**:
 
 - carve the competing band on the louder voices — `.lpf()` the pad/strings so they
-  stop fighting the lead, or notch with a band filter;
+  stop fighting the lead, or `.hpf(180)` non-bass parts;
 - move the buried voice to a clearer register (up an octave) or a different sound;
-- `.duck()` the bed under the lead, or pan them apart.
+- pump the bed with `.velocity("0.35 0.8 1 1")`, alternate notes rhythmically, or pan them apart.
   A **`spectral-balance`** note (muddy / harsh / scooped) means the whole mix leans to
   one region — high-pass the non-bass parts to clear mud, roll off highs for harshness.
   A **`dull`** note means almost no energy up top — add a hi-hat/cymbal layer or brighten
   a voice so the mix has air and definition. Think in bands: kick+bass own sub/low, the
   lead wants clear mids, hats live up top.
 
-**`generate_pattern` already returns a developed seed** — a 4-bar melodic phrase
-(motif → restate → lift → answer) plus a drum fill. Layer and vary from there;
-don't flatten it back to one repeating bar.
+**`generate_pattern` returns a 4-bar hook seed** (`A – A – A_lift – turnaround`) plus an aligned drum grid. Keep the hook's identity when layering around it.
 
 ## Song form — plan before you write pickRestart
 
@@ -828,35 +824,34 @@ FORM contract — state this before the pickRestart, then honour it:
 
 - tempo (BPM); 1 cycle = 1 bar of 4/4
 - section list, one per line: `name · cycles(bars) · energy 1–5 · must-have layers`
-- hook: the melodic phrase, and which sections it appears in
+- hook: the melodic or rhythmic motif, and which sections carry it
 - bar-math check: total cycles = Σ section cycles; wall-clock ≈ total × seconds/cycle
 
 Example plan:
 
 ```
-intro  4  e1  pad+kick
-verse  8  e2  bass+backbeat+arp
-lift   4  e3  +riser +hook tease
-drop   8  e5  full +hook (4-bar phrase)
-break  4  e1  half density
-drop   8  e5  +extra hats
-outro  4  e1  filter close
+intro  4  e1  pad+hat
+verse  8  e2  kick+bass+riff (filter closed)
+lift   4  e3  +riser, kick filtered
+drop   8  e5  full kit + wide riff + hook
+break  4  e1  kick out, pad + delayed riff
+drop2  8  e5  full kit + ride + stabs
+outro  4  e1  hit + reverb ring-out
 ```
 
 Section-length defaults — cycles = bars, ALWAYS a multiple of 4:
 
 - intro / lift / break / outro → 4 bars
 - verse / chorus / drop → 8 bars
-- want a longer section? repeat the label (`"chorus chorus"`), don't invent a
+- want a longer section? repeat the label (`"drop@2"` or `"chorus chorus"`), don't invent a
   12- or 20-bar label
 
 Energy must move: build toward the drop, make the break clearly SPARSER than the
-drop, and give the drop a layer the verse doesn't have. Each section's melody must
-DEVELOP across its bars (multi-bar phrase or every()/off-varied motif) — never one
-bar looped N times (see "Melodic development" above).
+drop, and give the drop fuller weight or a top layer the intro/verse lacked. Keep
+bass/acid grooves locked in the pocket (evolving via filter/timbre), and give upper
+melodies a recognizable motif + turnaround.
 
-After writing a multi-section song, call **critique_form(code)** and fix every
-'warn' before play_pattern. It flags off-grid section lengths, flat energy (no
-build/drop), a robotic 1-bar loop under a long section, and — with named labels —
-a break as busy as the drop, or a drop that doesn't step up from the section
-before it.
+After writing a multi-section song, call **review_pattern(code)** (or **critique_form(code)**)
+and fix any `[warn]` (such as `off-grid` section lengths, `energy-inversion` where an
+intro/break is as dense as the drop, or `unknown-sound` / `pan-range`). `[note]` items
+are advisory observations — do not butcher a solid groove just to silence an advisory note.

@@ -139,11 +139,10 @@ fn assemble(title: &str, bpm: u32, grid: &Grid, parts: Vec<Part>) -> Result<Piec
     Ok(piece)
 }
 
-/// A 4-bar developing lead from a walk motif: state it, restate it, lift it a
-/// diatonic third, then answer with its retrograde — so the lead EVOLVES across
-/// the phrase instead of looping one robotic bar. The rhythm (density thinning)
-/// stays constant; only the pitch content develops. Emits `<[bar] [bar] [bar]
-/// [bar]>` (one bar per cycle), every note diatonic by construction.
+/// A 4-bar hook phrase (`A – A – A_lift – A_turnaround`): anchor the downbeat
+/// to a triad tone (`0`, `2`, or `4`), state the motif twice so the ear locks
+/// onto it, lift the second half on bar 3, and resolve bar 4's tail toward the
+/// fifth/root turnaround rather than reversing the melody backwards.
 #[expect(
     clippy::too_many_arguments,
     reason = "melodic-walk knobs; a params struct would obscure them"
@@ -159,14 +158,39 @@ fn developed_phrase(
     density: usize,
     octave: i32,
 ) -> Mini {
-    let motif = melody::walk(seed, len, start, max_step, lo, hi);
-    let bars = [
-        motif.clone(),
-        motif.clone(),
-        melody::transpose(&motif, 2), // lift a diatonic third
-        melody::retrograde(&motif),   // answer / resolve
-    ];
+    let mut motif = melody::walk(seed, len, start, max_step, lo, hi);
+    // Anchor beat 1 to the nearest triad tone within [lo, hi] so the hook opens in-key.
+    if let Some(first) = motif.first_mut() {
+        let triad = [0, 2, 4, 7];
+        if let Some(&t) = triad
+            .iter()
+            .filter(|&&t| (lo..=hi).contains(&t))
+            .min_by_key(|&&t| (t - *first).abs())
+        {
+            *first = t;
+        }
+    }
     let d = density.max(1);
+    let mid = motif.len() / 2;
+
+    // Bar 3: keep the opening gesture, lift the second half by a diatonic third.
+    let mut lift = motif.clone();
+    for deg in &mut lift[mid..] {
+        *deg = (*deg + 2).clamp(lo, hi);
+    }
+
+    // Bar 4: keep the opening gesture, turn the final sounded slots toward 4 -> 0 (or 1).
+    let mut turnaround = motif.clone();
+    let sounded: Vec<usize> = (0..turnaround.len()).filter(|i| i % d == 0).collect();
+    if let Some(&last_idx) = sounded.last() {
+        turnaround[last_idx] = 4.clamp(lo, hi);
+        if sounded.len() >= 2 {
+            let prev_idx = sounded[sounded.len() - 2];
+            turnaround[prev_idx] = 2.clamp(lo, hi);
+        }
+    }
+
+    let bars = [motif.clone(), motif, lift, turnaround];
     let groups = bars
         .iter()
         .map(|deg| {

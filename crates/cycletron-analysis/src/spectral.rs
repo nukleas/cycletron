@@ -180,12 +180,36 @@ fn normalize(mut b: [f64; NB]) -> [f64; NB] {
     b
 }
 
-/// One accumulated voice: an identity, its summed per-band energy over the loop,
-/// its representative gain, and how it should read to a human.
+/// One accumulated voice: an identity (sound + register role so filter sweeps on
+/// one part stay one voice instead of splitting into self-masking ghosts), its
+/// summed per-band energy over the loop, filter bounds, and hit count.
 struct Voice {
     label: String,
+    cutoff_range: Option<(f64, f64)>,
+    hpf_range: Option<(f64, f64)>,
     energy: [f64; NB],
     hits: usize,
+}
+
+impl Voice {
+    fn display_label(&self) -> String {
+        let mut parts = vec![self.label.clone()];
+        if let Some((lo, hi)) = self.cutoff_range {
+            if hi > lo * 1.15 {
+                parts.push(format!("LPF {}–{}", fmt_hz(lo), fmt_hz(hi)));
+            } else {
+                parts.push(format!("LPF {}", fmt_hz((lo + hi) * 0.5)));
+            }
+        }
+        if let Some((lo, hi)) = self.hpf_range {
+            if hi > lo * 1.15 {
+                parts.push(format!("HPF {}–{}", fmt_hz(lo), fmt_hz(hi)));
+            } else {
+                parts.push(format!("HPF {}", fmt_hz((lo + hi) * 0.5)));
+            }
+        }
+        parts.join(", ")
+    }
 }
 
 /// The per-band energy shape for a single event.
@@ -273,16 +297,34 @@ fn accumulate_voices<'a>(haps: impl Iterator<Item = &'a Hap<Value>>) -> Vec<Voic
         let e = event_energy(&sound, f0, cutoff, hpf);
         let g2 = gain * gain; // power
 
-        let id = format!(
-            "{sound}|{}|{}",
-            cutoff.map(|c| (c / 100.0).round() as i64).unwrap_or(-1),
-            hpf.map(|c| (c / 100.0).round() as i64).unwrap_or(-1),
-        );
+        let role = match classify(&sound) {
+            Class::Tonal(_) => match f0 {
+                Some(f) if f < 180.0 => "low",
+                Some(f) if f >= 700.0 => "high",
+                _ => "mid",
+            },
+            _ => "perc",
+        };
+        let id = format!("{sound}|{role}");
         let v = voices.entry(id).or_insert_with(|| Voice {
-            label: voice_label(&sound, cutoff, hpf),
+            label: sound.clone(),
+            cutoff_range: None,
+            hpf_range: None,
             energy: [0.0; NB],
             hits: 0,
         });
+        if let Some(c) = cutoff {
+            v.cutoff_range = Some(match v.cutoff_range {
+                Some((lo, hi)) => (lo.min(c), hi.max(c)),
+                None => (c, c),
+            });
+        }
+        if let Some(h) = hpf {
+            v.hpf_range = Some(match v.hpf_range {
+                Some((lo, hi)) => (lo.min(h), hi.max(h)),
+                None => (h, h),
+            });
+        }
         for (slot, energy) in v.energy.iter_mut().zip(e.iter()) {
             *slot += energy * g2;
         }
@@ -351,34 +393,24 @@ pub(crate) fn spectral_findings(ev: &crate::Evaluated, cycles: usize) -> Vec<Fin
         return Vec::new();
     }
 
+    let labels: Vec<String> = voices.iter().map(Voice::display_label).collect();
     let mut findings = Vec::new();
-    findings.extend(masking_findings(&voices, &band_total));
+    findings.extend(masking_findings(&voices, &labels, &band_total));
     // A voice counts as "bright" when a real share of ITS OWN energy sits above
     // ~2.5 kHz — that is what distinguishes a mix with no top-end source from
     // one whose hats are merely buried. Without this the dull note asserted
     // "no hats, cymbals, or bright voices" at tracks with a 16th hat grid.
     let bright: Vec<&str> = voices
         .iter()
-        .filter(|v| {
+        .zip(&labels)
+        .filter(|(v, _)| {
             let own: f64 = v.energy.iter().sum();
             own > 0.0 && (v.energy[4] + v.energy[5]) / own > 0.30
         })
-        .map(|v| v.label.as_str())
+        .map(|(_, l)| l.as_str())
         .collect();
     findings.extend(balance_findings(&band_total, voices.len(), &bright));
     findings
-}
-
-/// Human label for a voice: sound + where it sits + its filtering.
-fn voice_label(sound: &str, cutoff: Option<f64>, hpf: Option<f64>) -> String {
-    let mut parts = vec![sound.to_string()];
-    if let Some(c) = cutoff {
-        parts.push(format!("LPF {}", fmt_hz(c)));
-    }
-    if let Some(h) = hpf {
-        parts.push(format!("HPF {}", fmt_hz(h)));
-    }
-    parts.join(", ")
 }
 
 fn fmt_hz(hz: f64) -> String {
@@ -390,13 +422,15 @@ fn fmt_hz(hz: f64) -> String {
 }
 
 /// Flag voices whose home band is dominated by louder voices (they'll be buried).
-fn masking_findings(voices: &[Voice], band_total: &[f64; NB]) -> Vec<Finding> {
-    /// A voice is masked when competitors in its home band outweigh it by this much.
+fn masking_findings(voices: &[Voice], labels: &[String], band_total: &[f64; NB]) -> Vec<Finding> {
+    /// A voice is masked when competitors in its home band outweigh it by this much
+    /// (kick + sub intentionally co-inhabit band 0, so sub requires a wider skew).
     const MASK_RATIO: f64 = 2.5;
+    const SUB_MASK_RATIO: f64 = 4.5;
     let grand: f64 = band_total.iter().sum();
 
     let mut hits: Vec<(f64, String)> = Vec::new();
-    for v in voices {
+    for (idx, v) in voices.iter().enumerate() {
         let total: f64 = v.energy.iter().sum();
         // Ignore incidental textures — a voice must be a real presence to "want"
         // to be heard (≥6% of total mix energy).
@@ -408,12 +442,18 @@ fn masking_findings(voices: &[Voice], band_total: &[f64; NB]) -> Vec<Finding> {
             .unwrap();
         let mine = v.energy[home];
         let competing = band_total[home] - mine;
-        if mine > 0.0 && competing > mine * MASK_RATIO {
+        let threshold = if home == 0 {
+            SUB_MASK_RATIO
+        } else {
+            MASK_RATIO
+        };
+        if mine > 0.0 && competing > mine * threshold {
             // Name the top competitors sharing that band.
             let mut others: Vec<(f64, &str)> = voices
                 .iter()
-                .filter(|o| o.label != v.label && o.energy[home] > 0.0)
-                .map(|o| (o.energy[home], o.label.as_str()))
+                .enumerate()
+                .filter(|(j, o)| *j != idx && o.energy[home] > 0.0)
+                .map(|(j, o)| (o.energy[home], labels[j].as_str()))
                 .collect();
             others.sort_by(|a, b| b.0.total_cmp(&a.0));
             let names: Vec<String> = others
@@ -428,7 +468,7 @@ fn masking_findings(voices: &[Voice], band_total: &[f64; NB]) -> Vec<Finding> {
                     "{} sits in the {} band but is masked there by {} (~{:.1}× louder combined) — \
                      it will be hard to hear. Lift its gain, carve that band on the louder voices \
                      (an LPF/notch), or move it to a clearer register/octave.",
-                    v.label,
+                    labels[idx],
                     BANDS[home].0,
                     names.join(" + "),
                     ratio,

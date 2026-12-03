@@ -16,11 +16,18 @@ use crate::inspect::*;
 pub(crate) fn label_energy(name: &str) -> i32 {
     let n = name.to_lowercase();
     let has = |k: &str| n.contains(k);
-    if has("drop") || has("chorus") || has("climax") || has("hook") || has("peak") {
+    if has("drop") || has("chorus") || has("climax") || has("hook") || has("peak") || has("final") {
         5
-    } else if has("lift") || has("build") || has("riser") || has("pre") {
+    } else if has("lift") || has("build") || has("riser") || has("pre") || has("listen") {
         3
-    } else if has("intro") || has("break") || has("outro") || has("ambient") || has("bridge") {
+    } else if has("intro")
+        || has("open")
+        || has("break")
+        || has("outro")
+        || has("logo")
+        || has("ambient")
+        || has("bridge")
+    {
         1
     } else {
         2
@@ -295,42 +302,71 @@ pub fn critique_form(ev: &crate::Evaluated) -> Critique {
         }
     }
 
-    // --- Robotic melodic loop under a long section -------------------------
-    // Flags any melodic phrase whose intrinsic period repeats ≥4× within a
-    // section (1-bar loop over 4+ cycles, 4-bar phrase under a merged
-    // 16-cycle drop, …). Two clean repeats is normal music; four is a robot.
+    // --- Static upper-register melodic loop under a long section -----------
+    // Bass/acid ostinatos below G3 (MIDI 55) and filter-swept lines are meant
+    // to lock a groove while timbre moves. Flag (as an advisory note, never a
+    // hard playback block) only when mid/upper melodic voices repeat ≥4× with
+    // identical pitch, timing, AND filter/gain state across every bar.
+    let cycle_haps = ev.cycle_haps();
     for s in &sections {
         if s.cycles < 4 || s.start_cycle >= d.cycles.len() {
             continue;
         }
         let last = s.end_cycle.min(d.cycles.len() - 1);
-        let mut pitched_cycles = 0usize;
+        let mut melodic_cycles = 0usize;
         let cycle_sigs: Vec<String> = (s.start_cycle..=last)
             .map(|c| {
+                let lpf_sig = cycle_haps
+                    .get(c)
+                    .map(|hs| {
+                        let mut cuts: Vec<i64> = hs
+                            .iter()
+                            .filter(|h| h.has_onset())
+                            .filter_map(|h| {
+                                h.context
+                                    .get(&strudel_core::ContextKey::Cutoff)
+                                    .and_then(crate::inspect::value_to_f64)
+                                    .map(|hz| (hz / 50.0).round() as i64)
+                            })
+                            .collect();
+                        cuts.sort_unstable();
+                        cuts.dedup();
+                        cuts.into_iter()
+                            .map(|v| v.to_string())
+                            .collect::<Vec<_>>()
+                            .join("/")
+                    })
+                    .unwrap_or_default();
                 let mut notes: Vec<String> = d.cycles[c]
                     .events
                     .iter()
-                    .filter_map(|e| e.midi.map(|m| format!("{:.2}:{m}", e.begin)))
+                    .filter_map(|e| {
+                        let m = e.midi?;
+                        (m >= 55).then(|| {
+                            let g = (e.effective_gain() * 20.0).round() as i32;
+                            format!("{:.2}:{m}:{g}", e.begin)
+                        })
+                    })
                     .collect();
                 if !notes.is_empty() {
-                    pitched_cycles += 1;
+                    melodic_cycles += 1;
                 }
                 notes.sort();
-                notes.join(",")
+                format!("{}|{lpf_sig}", notes.join(","))
             })
             .collect();
-        if pitched_cycles < 4 {
+        if melodic_cycles < 4 {
             continue;
         }
         if let Some(p) = smallest_period(&cycle_sigs) {
             let scanned = cycle_sigs.len();
             if p * 4 <= scanned {
-                findings.push(warn(
+                findings.push(note(
                     "robotic-loop",
                     format!(
-                        "The melodic material under section {} is a {p}-cycle phrase looped \
-                         {}× — it never develops. Write a longer line (e.g. more bars inside \
-                         `<…>`) or vary it with every()/off()/rev.",
+                        "Upper melodic line in section '{}' repeats a {p}-bar cell {}× with no \
+                         pitch or filter movement — fine for a hypnotic ostinato, or add a bar-4 \
+                         turnaround / filter sweep if it should evolve.",
                         s.label,
                         scanned / p
                     ),
@@ -366,17 +402,23 @@ pub fn critique_form(ev: &crate::Evaluated) -> Critique {
             }
         }
         for i in 1..sections.len() {
-            if let (Some(cur), Some(prev)) = (sections[i].density, sections[i - 1].density)
-                && energies[i] >= 5
+            if energies[i] < 5 {
+                continue;
+            }
+            // Compare the drop against the nearest preceding non-riser section
+            // (a snare roll / noise riser at tier 3 naturally spikes onset count
+            // right before a heavier, cleaner drop).
+            let ref_idx = (0..i).rev().find(|&j| energies[j] <= 2).unwrap_or(i - 1);
+            if energies[ref_idx] <= 2
+                && let (Some(cur), Some(prev)) = (sections[i].density, sections[ref_idx].density)
                 && cur <= prev
             {
                 findings.push(note(
                     "no-drop-lift",
                     format!(
-                        "'{}' isn't denser than '{}' before it — the drop doesn't land. Add \
-                             a layer (hook/hats/octave lead) so energy steps up.",
-                        sections[i].label,
-                        sections[i - 1].label
+                        "'{}' isn't denser than '{}' before it — the drop may not step up. \
+                         Consider adding hats, percussion, or a hook layer in the drop.",
+                        sections[i].label, sections[ref_idx].label
                     ),
                 ));
             }

@@ -60,6 +60,7 @@ pub fn critique(ev: &crate::Evaluated) -> Critique {
     }
 
     // --- Silent cycles within the loop ------------------------------------
+    let is_arranged = ev.code().contains("pickRestart") || ev.code().contains("arrange");
     let silent: Vec<usize> = d
         .silent_cycles
         .iter()
@@ -67,26 +68,40 @@ pub fn critique(ev: &crate::Evaluated) -> Critique {
         .filter(|c| *c < span)
         .collect();
     if !silent.is_empty() {
-        findings.push(warn(
-            "silent-cycles",
-            format!(
-                "Cycle(s) {} are silent — intentional rest, or a gap in the loop?",
-                silent
-                    .iter()
-                    .map(usize::to_string)
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            ),
-        ));
+        let list = silent
+            .iter()
+            .map(usize::to_string)
+            .collect::<Vec<_>>()
+            .join(", ");
+        // In an arranged song, a brief stop or decaying reverb/chord tail at the
+        // end of a section is intentional phrasing, not a broken loop.
+        if is_arranged && silent.len() <= 4 {
+            findings.push(note(
+                "silent-cycles",
+                format!(
+                    "Cycle(s) {list} emit no new onsets — fine for a stop or ring-out tail; \
+                     check if a section dropped out unintentionally."
+                ),
+            ));
+        } else {
+            findings.push(warn(
+                "silent-cycles",
+                format!("Cycle(s) {list} are silent — intentional rest, or a gap in the loop?"),
+            ));
+        }
     }
 
-    // --- Per-instant analysis: clipping risk + semitone clashes -----------
+    // --- Per-instant analysis: clipping risk + semitone clashes + clutter -
     let mut peak_gain = 0.0f64;
     let mut peak_at: Option<(usize, usize)> = None; // (cycle, voices)
     let mut clash_example: Option<(usize, String, String)> = None;
     let mut clash_count = 0usize;
+    let mut crowded_cycles = 0usize;
+    let mut max_pitched_layers = 0usize;
 
     for cd in &d.cycles[..span] {
+        let mut cycle_pitched_sounds: std::collections::HashSet<&str> =
+            std::collections::HashSet::new();
         let mut i = 0;
         while i < cd.events.len() {
             let mut j = i + 1;
@@ -101,14 +116,27 @@ pub fn critique(ev: &crate::Evaluated) -> Critique {
                 peak_at = Some((cd.cycle, source_count));
             }
 
-            // Semitone clashes (minor 2nd) between simultaneous pitches.
+            for e in group {
+                if e.midi.is_some()
+                    && let Some(s) = e.sound.as_deref()
+                    && !is_percussive(s)
+                {
+                    cycle_pitched_sounds.insert(s);
+                }
+            }
+
+            // Close semitone clashes (minor 2nd, or exposed upper-register b9).
+            // Wide bass-under-melody intervals (e.g. F1 sub under Gb2/Ab4) are
+            // normal Phrygian/extended harmony, not critical-band roughness.
             let midis: Vec<(i32, &str)> = group
                 .iter()
                 .filter_map(|e| e.midi.map(|m| (m, e.note.as_deref().unwrap_or(""))))
                 .collect();
             for a in 0..midis.len() {
                 for b in (a + 1)..midis.len() {
-                    if (midis[a].0 - midis[b].0).abs() % 12 == 1 {
+                    let diff = (midis[a].0 - midis[b].0).abs();
+                    let lo = midis[a].0.min(midis[b].0);
+                    if diff == 1 || (diff == 13 && lo >= 48) {
                         clash_count += 1;
                         if clash_example.is_none() {
                             clash_example =
@@ -118,6 +146,10 @@ pub fn critique(ev: &crate::Evaluated) -> Critique {
                 }
             }
             i = j;
+        }
+        if cycle_pitched_sounds.len() >= 5 {
+            crowded_cycles += 1;
+            max_pitched_layers = max_pitched_layers.max(cycle_pitched_sounds.len());
         }
     }
 
@@ -168,12 +200,24 @@ pub fn critique(ev: &crate::Evaluated) -> Critique {
              flatten. Lower gains or thin the stack.",
         );
         // Hard clipping territory is a warn (blocks the gate); a hot-but-
-        // plausible mix is a note so pad stacks don't make the gate unpassable.
-        findings.push(if peak_gain > 3.0 {
+        // plausible club mix (~2.0..3.3 weighted) is a note so punchy drops
+        // with real headroom don't trip the gate.
+        findings.push(if peak_gain > 3.3 {
             warn("clipping", msg)
         } else {
             note("hot-mix", msg)
         });
+    }
+
+    if span > 0 && crowded_cycles >= span.min(2) {
+        findings.push(note(
+            "overcrowded",
+            format!(
+                "{max_pitched_layers} distinct pitched instruments play in the same bar across \
+                 {crowded_cycles} cycle(s) — the arrangement may sound overly busy. Thin or \
+                 alternate layers across sections so the main hook and groove have space."
+            ),
+        ));
     }
 
     if let Some((cyc, a, b)) = clash_example {
@@ -395,7 +439,74 @@ pub fn lint_source(code: &str) -> Vec<Finding> {
                 .to_string(),
         });
     }
+    if let Some((raw_lit, shorthand)) = find_redundant_repeat(&stripped) {
+        findings.push(Finding {
+            severity: "note".to_string(),
+            code: "simplify-syntax".to_string(),
+            message: format!(
+                "\"{raw_lit}\" repeats the same step consecutively — consider compacting to \"{shorthand}\"."
+            ),
+        });
+    }
     findings
+}
+
+/// Detect plain mini-notation strings that write 4+ identical consecutive steps
+/// out by hand (e.g. `"bd bd bd bd"` -> `"bd*4"`, or `"c4 c4 c4 c4 g4"` ->
+/// `"c4!4 g4"`). Skips strings with brackets/alternation/commas so structured
+/// phrasing isn't touched.
+fn find_redundant_repeat(stripped: &str) -> Option<(String, String)> {
+    let bytes = stripped.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'"' {
+            let start = i + 1;
+            let mut end = start;
+            while end < bytes.len() && bytes[end] != b'"' {
+                if bytes[end] == b'\\' {
+                    end += 1;
+                }
+                end += 1;
+            }
+            if end < bytes.len() {
+                let lit = &stripped[start..end];
+                if !lit.contains(['<', '>', '[', ']', '{', '}', ',', '|', '*', '!', '@']) {
+                    let toks: Vec<&str> = lit.split_whitespace().collect();
+                    if toks.len() >= 4 && toks.iter().all(|t| *t != "~") {
+                        if toks.iter().all(|t| *t == toks[0]) {
+                            return Some((lit.to_string(), format!("{}*{}", toks[0], toks.len())));
+                        }
+                        let mut out: Vec<String> = Vec::new();
+                        let mut found_run = false;
+                        let mut k = 0;
+                        while k < toks.len() {
+                            let mut m = k + 1;
+                            while m < toks.len() && toks[m] == toks[k] {
+                                m += 1;
+                            }
+                            let run = m - k;
+                            if run >= 4 {
+                                found_run = true;
+                                out.push(format!("{}!{run}", toks[k]));
+                            } else {
+                                for item in &toks[k..m] {
+                                    out.push((*item).to_string());
+                                }
+                            }
+                            k = m;
+                        }
+                        if found_run {
+                            return Some((lit.to_string(), out.join(" ")));
+                        }
+                    }
+                }
+                i = end + 1;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    None
 }
 
 /// Lint a digest for events that evaluate fine but will be SILENT (or broken)

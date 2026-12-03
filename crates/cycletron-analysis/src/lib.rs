@@ -715,4 +715,101 @@ $: "<intro drop drop outro>".slow(8).pickRestart({
             c.findings
         );
     }
+
+    #[test]
+    fn filter_sweep_does_not_mask_itself() {
+        let doc = r#"stack(
+            s("bd*4").lpf("<500 900 1800 3000>").gain(0.85),
+            note("f2 f2 f3 f2 ab2 f2 c3 f2").s("sawtooth").lpf(sine.range(400, 3500).slow(4)).gain(0.5),
+            s("hh*16").hpf(7000).gain(0.35)
+        )"#;
+        let c = critique_code(doc, 8).unwrap();
+        assert!(
+            !c.findings
+                .iter()
+                .any(|f| f.code == "masking" && f.message.contains("bd, LPF")),
+            "filter-swept kick masked itself: {:?}",
+            c.findings
+        );
+        assert!(
+            !has_code(&c, "dull"),
+            "swept low-pass inflated low end into false dull: {:?}",
+            c.findings
+        );
+    }
+
+    #[test]
+    fn wide_bass_under_melody_is_not_a_semitone_clash() {
+        let wide = critique_code(
+            r#"stack(note("f1").s("sine"), note("gb2").s("sawtooth"))"#,
+            4,
+        )
+        .unwrap();
+        assert!(
+            !has_code(&wide, "semitone-clash"),
+            "Phrygian bass+acid flagged as clash: {:?}",
+            wide.findings
+        );
+    }
+
+    #[test]
+    fn filter_swept_ostinato_and_riser_pass_form_critique() {
+        let code = r#"setbpm(140);
+"<intro@1 build@1 riser@1 drop@2 logo@1>".slow(4).pickRestart({
+  intro: s("hh*4").gain(0.3),
+  build: stack(
+    s("bd*4").gain(0.8),
+    note("f2 f2 f3 f2 ab2 f2 c3 f2").s("sawtooth").lpf("<600 900 1400 2200>").gain(0.5)
+  ),
+  riser: stack(s("sd*16").gain(0.6), s("white*16").gain(0.2)),
+  drop: stack(
+    s("bd*4").gain(0.9),
+    s("hh*16").gain(0.35),
+    note("f2 f2 f3 f2 ab2 f2 c3 f2").s("superzow").lpf(sine.range(800, 4800).slow(4)).gain(0.55)
+  ),
+  logo: s("<[bd, cr] ~ ~ ~>").gain(0.8)
+})"#;
+        let fc = critique_form_code(code, 24).unwrap();
+        assert!(
+            fc.ok,
+            "ostinato + riser form should pass: {:?}",
+            fc.findings
+        );
+        assert!(!has_code(&fc, "robotic-loop"), "{:?}", fc.findings);
+        assert!(!has_code(&fc, "no-drop-lift"), "{:?}", fc.findings);
+        let mc = critique_code(code, 24).unwrap();
+        assert!(
+            mc.ok,
+            "arranged ring-out tail should not warn silent-cycles: {:?}",
+            mc.findings
+        );
+    }
+
+    #[test]
+    fn lint_source_suggests_repeat_shorthand_and_critique_flags_overcrowding() {
+        let s1 = lint_source(r#"s("bd bd bd bd")"#);
+        assert!(
+            s1.iter()
+                .any(|f| f.code == "simplify-syntax" && f.message.contains("bd*4")),
+            "{s1:?}"
+        );
+        let s2 = lint_source(r#"note("c4 c4 c4 c4 g4").s("sine")"#);
+        assert!(
+            s2.iter()
+                .any(|f| f.code == "simplify-syntax" && f.message.contains("c4!4 g4")),
+            "{s2:?}"
+        );
+        let busy = critique_code(
+            r#"stack(
+                note("c3").s("sawtooth"),
+                note("e3").s("supersaw"),
+                note("g3").s("square"),
+                note("b3").s("wt_pad"),
+                note("d4").s("wt_lead")
+            )"#,
+            4,
+        )
+        .unwrap();
+        assert!(has_code(&busy, "overcrowded"), "{:?}", busy.findings);
+    }
 }
