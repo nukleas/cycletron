@@ -33,7 +33,7 @@ text = [{ say = "MUSIC IS CODE.", at = 2.5, hold = 1.4, style = "card", place = 
 mode = "neon-circuit"
 camera = { move = "push", punch = 0 }
 transition = "flash"
-code = { follow = "solo", size = 26, type = 1.6 }
+code = { follow = "solo", size = 34, type = 1.6 }
 text = [
   { say = "WRITE IT.", at = 0, hold = 1.6, style = "card", place = "bottom" },
   { say = "HEAR IT.", at = 1.7, hold = 2.2, style = "card", place = "bottom" },
@@ -72,10 +72,10 @@ every = 1
 transition = "flash"
 strobe = { on = "kick", strength = 0.12 }
 camera = { move = "drift", punch = 1.5, kick = 0.8 }
-code = { follow = "fold", place = "right", size = 15, opacity = 0.45 }
+code = { follow = "fold", place = "right", size = 18, opacity = 0.45 }
 text = [
   { say = "RUST ENGINE", at = 0, hold = 1.5, style = "card" },
-  { say = "20 VISUALIZERS", at = 4, hold = 1.5, style = "card" },
+  { say = "VISUALIZERS", at = 4, hold = 1.5, style = "card" },
 ]
 
 # 25–28: forest-drive, letterboxed, credits to TidalCycles and Strudel.
