@@ -161,8 +161,8 @@ fn attach_parent_console() {
         fn SetStdHandle(nStdHandle: u32, hHandle: isize) -> i32;
     }
     const ATTACH_PARENT_PROCESS: u32 = 0xFFFF_FFFF;
-    const STD_OUTPUT_HANDLE: u32 = -11i32 as u32;
-    const STD_ERROR_HANDLE: u32 = -12i32 as u32;
+    const STD_OUTPUT_HANDLE: u32 = 0xFFFF_FFF5;
+    const STD_ERROR_HANDLE: u32 = 0xFFFF_FFF4;
     const INVALID_HANDLE_VALUE: isize = -1;
 
     // Preserve any pipe/file handles from shell redirection before attaching

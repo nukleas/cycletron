@@ -80,8 +80,9 @@ pub fn remove_state_file(app: &AppHandle) {
 }
 
 /// Linux-only: unlink the runtime state file without an `AppHandle`, so a
-/// SIGTERM handler can do it. No-op on other OSes (the file lives in app
-/// data there, and we only know that path from Tauri).
+/// SIGTERM handler can do it. No-op on other Unix targets (the file lives in
+/// app data there, and we only know that path from Tauri).
+#[cfg(unix)]
 pub fn remove_runtime_state_file() {
     #[cfg(target_os = "linux")]
     if let Some(runtime_dir) = std::env::var_os("XDG_RUNTIME_DIR") {
