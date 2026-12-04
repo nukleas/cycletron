@@ -21,6 +21,7 @@ const ALL_OPTS = {
     euclid: true,
     chains: true,
     adsr: true,
+    scales: false,
     liveHints: false,
 };
 
@@ -292,4 +293,60 @@ test('multiline <...> and stacked patterns emit pinpoint sub-span edits and focu
     assert.ok(prev.before.includes('g6 g6 g6 g6'), `expected changed tokens in before: ${prev.before}`);
     assert.ok(prev.after.includes('g6!4'), `expected changed tokens in after: ${prev.after}`);
     assert.notEqual(prev.before, prev.after);
+});
+
+test('opt-in scale inference converts concrete note patterns to scale degrees and composes with ranges', () => {
+    const {applySimplifications, DEFAULT_SIMPLIFY_OPTIONS} = mod;
+    const scalesOpts = {...DEFAULT_SIMPLIFY_OPTIONS, scales: true};
+
+    // Off by default
+    assert.equal(
+        applySimplifications('note("c4 d4 e4 f4 g4 a4 b4 c5").s("sine")', DEFAULT_SIMPLIFY_OPTIONS).code,
+        'note("c4 d4 e4 f4 g4 a4 b4 c5").s("sine")',
+    );
+
+    // C major -> degrees -> pass 2 folds `0 .. 7`
+    assert.equal(
+        applySimplifications('note("c4 d4 e4 f4 g4 a4 b4 c5").s("sine")', scalesOpts).code,
+        'note("0 .. 7").scale("C4:major").s("sine")',
+    );
+
+    // A minor pentatonic -> `0 .. 5`
+    assert.equal(
+        applySimplifications('note("a3 c4 d4 e4 g4 a4").s("sine")', scalesOpts).code,
+        'note("0 .. 5").scale("A3:minor:pentatonic").s("sine")',
+    );
+
+    // D dorian recognized via tonic evidence
+    assert.equal(
+        applySimplifications('note("d4 e4 f4 g4 a4 b4 c5 d5").s("sine")', scalesOpts).code,
+        'note("0 .. 7").scale("D4:dorian").s("sine")',
+    );
+
+    // Eb major with flat spelling + negative leading-tone degree
+    assert.equal(
+        applySimplifications('note("eb4 f4 g4 ab4 bb4 d4 eb4").s("sine")', scalesOpts).code,
+        'note("0 1 2 3 4 -1 0").scale("Eb4:major").s("sine")',
+    );
+
+    // Chords & multiline `<...>` preserve structure & weights
+    assert.equal(
+        applySimplifications(
+            'note(`<\n  [a3,c4,e4]@2 [f3,a3,c4]@2\n  [g3,b3,d4]@2 [a3,c4,e4]@2\n>`).s("piano")',
+            scalesOpts,
+        ).code,
+        'note(`<\n  [0,2,4]@2 [-2,0,2]@2\n  [-1,1,3]@2 [0,2,4]@2\n>`).scale("A3:minor").s("piano")',
+    );
+
+    // Chromatic melody stays untouched (no lossy quantization)
+    assert.equal(
+        applySimplifications('note("c4 c#4 d4 d#4 e4 f4").s("sine")', scalesOpts).code,
+        'note("c4 c#4 d4 d#4 e4 f4").s("sine")',
+    );
+
+    // Existing `.scale()` chain is skipped
+    assert.equal(
+        applySimplifications('note("c4 d4 e4 f4").scale("C4:major").s("sine")', scalesOpts).code,
+        'note("c4 d4 e4 f4").scale("C4:major").s("sine")',
+    );
 });

@@ -9,7 +9,7 @@
 
 use serde::{Deserialize, Serialize};
 
-const NUMERIC_CALLEES: &[&str] = &["n", "arp", "struct", "mask"];
+const NUMERIC_CALLEES: &[&str] = &["n", "note", "arp", "struct", "mask"];
 const SKIP_MINI_CALLEES: &[&str] = &[
     "bank",
     "scale",
@@ -46,6 +46,10 @@ pub struct SimplifyOptions {
     /// Compact literal `.attack(a).decay(d).sustain(s).release(r)` chains into
     /// `.adsr("a:d:s:r")`. Off by default.
     pub adsr: bool,
+    /// Infer an exact musical scale for concrete `note("c4 d4 e4 ...")` patterns and
+    /// convert them to scale degrees `n("0 1 2 ...").scale("C4:major")`. Off by default.
+    #[serde(default)]
+    pub scales: bool,
 }
 
 impl Default for SimplifyOptions {
@@ -57,12 +61,13 @@ impl Default for SimplifyOptions {
             euclid: false,
             chains: true,
             adsr: false,
+            scales: false,
         }
     }
 }
 
 impl SimplifyOptions {
-    /// All simplification rules enabled (including Euclidean and `.adsr` compaction).
+    /// All simplification rules enabled (including Euclidean, `.adsr`, and scale inference).
     pub fn all() -> Self {
         Self {
             repeats: true,
@@ -71,6 +76,7 @@ impl SimplifyOptions {
             euclid: true,
             chains: true,
             adsr: true,
+            scales: true,
         }
     }
 }
@@ -1354,8 +1360,8 @@ pub fn find_simplifications(code: &str, opts: &SimplifyOptions) -> Vec<Simplific
         collect_mini_edits(inner, lit.inner_start, opts, numeric_ctx, &mut found);
     }
 
-    // 2. Method-chain & combinator simplifications.
-    if opts.chains || opts.adsr {
+    // 2. Method-chain, combinator, and optional scale-inference simplifications.
+    if opts.chains || opts.adsr || opts.scales {
         collect_chain_simplifications(code, opts, &in_comment, &mut found);
     }
 
@@ -1817,23 +1823,453 @@ pub fn haps_equivalent(a: &str, b: &str, cycles: i32) -> bool {
                     .map(|w| format!("{:.6}..{:.6}", w.begin.to_f64(), w.end.to_f64()))
                     .unwrap_or_default();
                 let part = format!("{:.6}..{:.6}", h.part.begin.to_f64(), h.part.end.to_f64());
+                let is_note = h
+                    .context
+                    .iter()
+                    .any(|(k, v)| format!("{k:?}") == "Type" && format!("{v:?}").contains("Note"));
                 let mut ctx: Vec<String> = h
                     .context
                     .iter()
                     .filter(|(k, _)| {
                         let name = format!("{k:?}");
-                        name != "Locations" && name != "SectionLoc" && name != "Tags"
+                        name != "Locations"
+                            && name != "SectionLoc"
+                            && name != "Tags"
+                            && name != "Scale"
                     })
-                    .map(|(k, val)| format!("{k:?}={val:?}"))
+                    .map(|(k, val)| {
+                        let kname = format!("{k:?}");
+                        let vsig = if kname == "Note" {
+                            canonical_hap_value(val, true)
+                        } else {
+                            format!("{val:?}")
+                        };
+                        format!("{kname}={vsig}")
+                    })
                     .collect();
                 ctx.sort();
-                format!("{whole}|{part}|{:?}|{}", h.value, ctx.join(";"))
+                let val_sig = canonical_hap_value(&h.value, is_note);
+                format!("{whole}|{part}|{val_sig}|{}", ctx.join(";"))
             })
             .collect();
         v.sort();
         v
     };
     sigs(&oa.pattern) == sigs(&ob.pattern)
+}
+
+fn canonical_hap_value(value: &strudel_core::Value, is_note: bool) -> String {
+    if is_note {
+        match value {
+            strudel_core::Value::String(s) => {
+                if let Some(p) = parse_western_pitch(s) {
+                    return format!("midi:{}", p.midi);
+                }
+            }
+            strudel_core::Value::Number(n) if (*n - n.round()).abs() < 1e-6 => {
+                return format!("midi:{}", n.round() as i32);
+            }
+            _ => {}
+        }
+    }
+    format!("{value:?}")
+}
+
+// ---------------------------------------------------------------------------
+// Scale inference & degree conversion (`note("c4 d4 e4 ...")` → `n("0 1 2 ...").scale("C4:major")`)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy)]
+struct ParsedPitch {
+    midi: i32,
+    pc: u8,
+    acc: i8, // -1 flat, 0 natural, +1 sharp
+}
+
+/// Parse a concrete Western pitch (`c4`, `F#3`, `bb2`, `C-1`) into MIDI (0..=127).
+fn parse_western_pitch(tok: &str) -> Option<ParsedPitch> {
+    let bytes = tok.as_bytes();
+    if bytes.len() < 2 || bytes.len() > 4 {
+        return None;
+    }
+    let base: i32 = match bytes[0].to_ascii_uppercase() {
+        b'C' => 0,
+        b'D' => 2,
+        b'E' => 4,
+        b'F' => 5,
+        b'G' => 7,
+        b'A' => 9,
+        b'B' => 11,
+        _ => return None,
+    };
+    let (acc, oct_slice) = match bytes[1] {
+        b'#' => (1i8, &tok[2..]),
+        b'b' => (-1i8, &tok[2..]),
+        _ => (0i8, &tok[1..]),
+    };
+    if oct_slice.is_empty() {
+        return None;
+    }
+    let oct: i32 = match oct_slice {
+        "-1" => -1,
+        s if s.len() == 1 && s.as_bytes()[0].is_ascii_digit() => (s.as_bytes()[0] - b'0') as i32,
+        _ => return None,
+    };
+    let midi = (oct + 1) * 12 + base + i32::from(acc);
+    if !(0..=127).contains(&midi) {
+        return None;
+    }
+    let pc = midi.rem_euclid(12) as u8;
+    Some(ParsedPitch { midi, pc, acc })
+}
+
+struct ScaleCandidate {
+    name: &'static str,
+    intervals: &'static [u8],
+    is_minor_third: bool,
+    is_pentatonic: bool,
+    mode_bonus: f64,
+}
+
+const SCALE_CANDIDATES: &[ScaleCandidate] = &[
+    ScaleCandidate {
+        name: "major",
+        intervals: &[0, 2, 4, 5, 7, 9, 11],
+        is_minor_third: false,
+        is_pentatonic: false,
+        mode_bonus: 14.0,
+    },
+    ScaleCandidate {
+        name: "minor",
+        intervals: &[0, 2, 3, 5, 7, 8, 10],
+        is_minor_third: true,
+        is_pentatonic: false,
+        mode_bonus: 13.0,
+    },
+    ScaleCandidate {
+        name: "pentatonic",
+        intervals: &[0, 2, 4, 7, 9],
+        is_minor_third: false,
+        is_pentatonic: true,
+        mode_bonus: 10.0,
+    },
+    ScaleCandidate {
+        name: "minor:pentatonic",
+        intervals: &[0, 3, 5, 7, 10],
+        is_minor_third: true,
+        is_pentatonic: true,
+        mode_bonus: 10.0,
+    },
+    ScaleCandidate {
+        name: "dorian",
+        intervals: &[0, 2, 3, 5, 7, 9, 10],
+        is_minor_third: true,
+        is_pentatonic: false,
+        mode_bonus: 5.0,
+    },
+    ScaleCandidate {
+        name: "mixolydian",
+        intervals: &[0, 2, 4, 5, 7, 9, 10],
+        is_minor_third: false,
+        is_pentatonic: false,
+        mode_bonus: 4.5,
+    },
+    ScaleCandidate {
+        name: "phrygian",
+        intervals: &[0, 1, 3, 5, 7, 8, 10],
+        is_minor_third: true,
+        is_pentatonic: false,
+        mode_bonus: 4.5,
+    },
+    ScaleCandidate {
+        name: "lydian",
+        intervals: &[0, 2, 4, 6, 7, 9, 11],
+        is_minor_third: false,
+        is_pentatonic: false,
+        mode_bonus: 4.0,
+    },
+    ScaleCandidate {
+        name: "harmonic:minor",
+        intervals: &[0, 2, 3, 5, 7, 8, 11],
+        is_minor_third: true,
+        is_pentatonic: false,
+        mode_bonus: 3.5,
+    },
+    ScaleCandidate {
+        name: "melodic:minor",
+        intervals: &[0, 2, 3, 5, 7, 9, 11],
+        is_minor_third: true,
+        is_pentatonic: false,
+        mode_bonus: 3.0,
+    },
+    ScaleCandidate {
+        name: "blues",
+        intervals: &[0, 3, 5, 6, 7, 10],
+        is_minor_third: true,
+        is_pentatonic: false,
+        mode_bonus: 3.0,
+    },
+];
+
+const SHARP_NAMES: [&str; 12] = [
+    "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B",
+];
+const FLAT_NAMES: [&str; 12] = [
+    "C", "Db", "D", "Eb", "E", "F", "Gb", "G", "Ab", "A", "Bb", "B",
+];
+
+struct InferredScale {
+    scale_spec: String,
+    root_midi: i32,
+    intervals: &'static [u8],
+}
+
+fn infer_best_scale(notes: &[ParsedPitch]) -> Option<InferredScale> {
+    if notes.len() < 4 {
+        return None;
+    }
+    let mut mask = 0u16;
+    let mut pc_counts = [0usize; 12];
+    let mut flats = 0usize;
+    let mut sharps = 0usize;
+    let mut min_midi = i32::MAX;
+    let mut lowest_pc = notes[0].pc;
+
+    for n in notes {
+        mask |= 1u16 << n.pc;
+        pc_counts[n.pc as usize] += 1;
+        if n.acc < 0 {
+            flats += 1;
+        } else if n.acc > 0 {
+            sharps += 1;
+        }
+        if n.midi < min_midi {
+            min_midi = n.midi;
+            lowest_pc = n.pc;
+        }
+    }
+
+    let distinct_pcs = mask.count_ones() as usize;
+    if distinct_pcs < 3 {
+        return None;
+    }
+
+    let first_pc = notes[0].pc;
+    let last_pc = notes[notes.len() - 1].pc;
+    let total = notes.len() as f64;
+
+    let mut best: Option<(f64, u8, &'static ScaleCandidate)> = None;
+
+    for root_pc in 0u8..12 {
+        for cand in SCALE_CANDIDATES {
+            let mut scale_mask = 0u16;
+            for &iv in cand.intervals {
+                scale_mask |= 1u16 << ((root_pc + iv) % 12);
+            }
+            // Require 100% lossless containment of every note in the pattern.
+            if (mask & scale_mask) != mask {
+                continue;
+            }
+            // Avoid turning 3-note triads (`c4 e4 g4`) into pentatonic (`0 2 3`).
+            if cand.is_pentatonic && distinct_pcs < 4 {
+                continue;
+            }
+
+            let mut score = cand.mode_bonus;
+            if root_pc == first_pc {
+                score += 40.0;
+            }
+            if root_pc == last_pc {
+                score += 25.0;
+            }
+            if root_pc == lowest_pc {
+                score += 20.0;
+            }
+            score += (pc_counts[root_pc as usize] as f64 / total) * 30.0;
+            if (mask & (1u16 << ((root_pc + 7) % 12))) != 0 {
+                score += 15.0;
+            }
+            let third_iv = if cand.is_minor_third { 3 } else { 4 };
+            if (mask & (1u16 << ((root_pc + third_iv) % 12))) != 0 {
+                score += 10.0;
+            }
+            if distinct_pcs == cand.intervals.len() {
+                score += 25.0;
+            }
+            if cand.is_pentatonic && distinct_pcs >= 4 {
+                score += 15.0;
+            }
+
+            if best.is_none_or(|(bs, _, _)| score > bs) {
+                best = Some((score, root_pc, cand));
+            }
+        }
+    }
+
+    let (_, root_pc, cand) = best?;
+
+    // Choose the root octave that places as many notes as possible inside the home
+    // octave `0..=len` while keeping every degree within `-7..=21`.
+    let len = cand.intervals.len() as i32;
+    let mut best_octave: Option<(f64, i32, i32)> = None;
+    for cand_oct in -1..=9 {
+        let cand_root_midi = (cand_oct + 1) * 12 + i32::from(root_pc);
+        let mut cost = 0.0_f64;
+        let mut ok = true;
+        for n in notes {
+            let diff = n.midi - cand_root_midi;
+            let oct_off = diff.div_euclid(12);
+            let semi = diff.rem_euclid(12) as u8;
+            let Some(idx) = cand.intervals.iter().position(|&iv| iv == semi) else {
+                ok = false;
+                break;
+            };
+            let deg = oct_off * len + idx as i32;
+            if !(-7..=21).contains(&deg) {
+                ok = false;
+                break;
+            }
+            if deg == 0 {
+                cost -= 0.5;
+            } else if deg < 0 {
+                cost += 2.0 + f64::from(-deg) * 0.5;
+            } else if deg > len {
+                cost += 1.0 + f64::from(deg - len) * 0.5;
+            }
+        }
+        if ok && best_octave.is_none_or(|(bc, _, _)| cost < bc) {
+            best_octave = Some((cost, cand_oct, cand_root_midi));
+        }
+    }
+
+    let (_, root_oct, root_midi) = best_octave?;
+
+    let use_flats = flats > sharps;
+    let pc_name = if use_flats {
+        FLAT_NAMES[root_pc as usize]
+    } else {
+        SHARP_NAMES[root_pc as usize]
+    };
+    let scale_spec = format!("{pc_name}{root_oct}:{}", cand.name);
+
+    Some(InferredScale {
+        scale_spec,
+        root_midi,
+        intervals: cand.intervals,
+    })
+}
+
+fn midi_to_degree(midi: i32, scale: &InferredScale) -> Option<i32> {
+    let diff = midi - scale.root_midi;
+    let oct_off = diff.div_euclid(12);
+    let semi = diff.rem_euclid(12) as u8;
+    let idx = scale.intervals.iter().position(|&iv| iv == semi)? as i32;
+    Some(oct_off * (scale.intervals.len() as i32) + idx)
+}
+
+/// Scan all note atom spans inside a mini-notation string and rewrite them in-place
+/// to scale degrees if EVERY atom is a concrete Western pitch fitting one exact scale.
+fn try_scale_note_call(inner_arg: &str) -> Option<(String, String, usize)> {
+    let trimmed = inner_arg.trim();
+    if trimmed.len() < 2 {
+        return None;
+    }
+    let q = trimmed.as_bytes()[0];
+    if !matches!(q, b'"' | b'\'' | b'`') || trimmed.as_bytes()[trimmed.len() - 1] != q {
+        return None;
+    }
+    let body = &trimmed[1..trimmed.len() - 1];
+    if body.contains('\\') || (q == b'`' && body.contains("${")) {
+        return None;
+    }
+
+    // Collect every atom span inside `body`, skipping operators, modifier numbers, and Euclidean `(...)`.
+    let bytes = body.as_bytes();
+    let mut i = 0usize;
+    let mut spans: Vec<(usize, usize, ParsedPitch)> = Vec::new();
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b.is_ascii_whitespace()
+            || matches!(
+                b,
+                b'[' | b']' | b'<' | b'>' | b'{' | b'}' | b',' | b'|' | b'^'
+            )
+        {
+            i += 1;
+            continue;
+        }
+        // Skip Euclidean `(k,n,r)` parameters.
+        if b == b'(' {
+            i += 1;
+            while i < bytes.len() && bytes[i] != b')' {
+                i += 1;
+            }
+            if i < bytes.len() {
+                i += 1;
+            }
+            continue;
+        }
+        // Skip suffix modifiers and their numeric tails (`*4`, `!3`, `@2`, `/2`, `?0.5`, `%4`, `:0`).
+        if matches!(b, b'*' | b'!' | b'@' | b'/' | b'?' | b'%' | b':') {
+            i += 1;
+            while i < bytes.len() && (bytes[i].is_ascii_digit() || bytes[i] == b'.') {
+                i += 1;
+            }
+            continue;
+        }
+        let start = i;
+        while i < bytes.len()
+            && !bytes[i].is_ascii_whitespace()
+            && !matches!(
+                bytes[i],
+                b'[' | b']'
+                    | b'<'
+                    | b'>'
+                    | b'{'
+                    | b'}'
+                    | b'('
+                    | b')'
+                    | b','
+                    | b'|'
+                    | b'*'
+                    | b'!'
+                    | b'@'
+                    | b'/'
+                    | b'?'
+                    | b':'
+                    | b'%'
+                    | b'^'
+            )
+        {
+            i += 1;
+        }
+        let tok = &body[start..i];
+        if matches!(tok, "~" | "-" | "_" | "." | "..") {
+            continue;
+        }
+        let pitch = parse_western_pitch(tok)?;
+        spans.push((start, i, pitch));
+    }
+
+    let pitches: Vec<ParsedPitch> = spans.iter().map(|(_, _, p)| *p).collect();
+    let inferred = infer_best_scale(&pitches)?;
+
+    let mut rewritten = String::with_capacity(body.len());
+    let mut pos = 0usize;
+    for (s, e, p) in &spans {
+        let deg = midi_to_degree(p.midi, &inferred)?;
+        rewritten.push_str(&body[pos..*s]);
+        rewritten.push_str(&deg.to_string());
+        pos = *e;
+    }
+    rewritten.push_str(&body[pos..]);
+
+    let qc = q as char;
+    let after = format!(
+        "note({qc}{rewritten}{qc}).scale(\"{}\")",
+        inferred.scale_spec
+    );
+    Some((after, inferred.scale_spec, spans.len()))
 }
 
 // ---------------------------------------------------------------------------
@@ -2176,49 +2612,80 @@ fn collect_chain_simplifications(
             while p < bytes.len() && bytes[p].is_ascii_whitespace() {
                 p += 1;
             }
-            if !prev_is_dot
-                && bytes.get(p) == Some(&b'(')
+            if bytes.get(p) == Some(&b'(')
                 && let Some(close) = find_matching_paren(code, p, in_comment)
             {
                 let call_end = close + 1;
                 let inner = &code[p + 1..close];
-
-                // A. Bare `fastcat` / `slowcat` combinators -> single mini-notation call.
-                if opts.chains
-                    && matches!(ident, "fastcat" | "seq" | "sequence" | "slowcat" | "cat")
-                    && let Some(collapsed) = try_collapse_cat_call(ident, inner)
-                {
-                    out.push(Simplification {
-                        rule: "combinator",
-                        from: start,
-                        to: call_end,
-                        before: code[start..call_end].to_string(),
-                        after: collapsed.clone(),
-                        summary: format!("{ident}(…) → {collapsed}"),
-                    });
-                }
-
-                // B. Shared `.bank("X")` factoring on `stack(...)`.
                 let outer_chain = parse_method_chain(code, call_end, in_comment);
-                if opts.chains
-                    && ident == "stack"
-                    && !outer_chain.iter().any(|l| l.name == "bank")
-                    && let Some(factored) =
-                        try_factor_stack_bank(&code[start..call_end], p - start, inner)
+
+                // Opt-in scale inference: `note("c4 d4 e4 ...")` → `n("0 1 2 ...").scale("C4:major")`.
+                if opts.scales
+                    && ident == "note"
+                    && !outer_chain.iter().any(|l| {
+                        matches!(
+                            l.name.as_str(),
+                            "scale" | "voicing" | "scaleTranspose" | "scaleTrans" | "strans"
+                        )
+                    })
+                    && let Some((rewritten, scale_spec, note_count)) = try_scale_note_call(inner)
                 {
+                    let before = code[start..call_end].to_string();
+                    let summary = if before.len() <= 56
+                        && rewritten.len() <= 64
+                        && !before.contains('\n')
+                    {
+                        format!("{before} → {rewritten}")
+                    } else {
+                        format!("Convert {note_count} notes to degrees in .scale(\"{scale_spec}\")")
+                    };
                     out.push(Simplification {
-                        rule: "bank-factor",
+                        rule: "scale",
                         from: start,
                         to: call_end,
-                        before: code[start..call_end].to_string(),
-                        after: factored,
-                        summary: "Factor shared .bank(…) onto stack(…)".to_string(),
+                        before,
+                        after: rewritten,
+                        summary,
                     });
                 }
 
-                // C. Method-chain cleanup on top-level constructor/combinator chains.
-                if !outer_chain.is_empty() {
-                    analyze_chain_links(code, &outer_chain, opts, out);
+                if !prev_is_dot {
+                    // A. Bare `fastcat` / `slowcat` combinators -> single mini-notation call.
+                    if opts.chains
+                        && matches!(ident, "fastcat" | "seq" | "sequence" | "slowcat" | "cat")
+                        && let Some(collapsed) = try_collapse_cat_call(ident, inner)
+                    {
+                        out.push(Simplification {
+                            rule: "combinator",
+                            from: start,
+                            to: call_end,
+                            before: code[start..call_end].to_string(),
+                            after: collapsed.clone(),
+                            summary: format!("{ident}(…) → {collapsed}"),
+                        });
+                    }
+
+                    // B. Shared `.bank("X")` factoring on `stack(...)`.
+                    if opts.chains
+                        && ident == "stack"
+                        && !outer_chain.iter().any(|l| l.name == "bank")
+                        && let Some(factored) =
+                            try_factor_stack_bank(&code[start..call_end], p - start, inner)
+                    {
+                        out.push(Simplification {
+                            rule: "bank-factor",
+                            from: start,
+                            to: call_end,
+                            before: code[start..call_end].to_string(),
+                            after: factored,
+                            summary: "Factor shared .bank(…) onto stack(…)".to_string(),
+                        });
+                    }
+
+                    // C. Method-chain cleanup on top-level constructor/combinator chains.
+                    if (opts.chains || opts.adsr) && !outer_chain.is_empty() {
+                        analyze_chain_links(code, &outer_chain, opts, out);
+                    }
                 }
             }
             continue;
@@ -2526,7 +2993,10 @@ mod tests {
 
     #[test]
     fn chains_combinators_bank_factor_and_adsr_preserve_exact_haps() {
-        let all = SimplifyOptions::all();
+        let all = SimplifyOptions {
+            scales: false,
+            ..SimplifyOptions::all()
+        };
         assert_simplifies_identically(
             r#"fastcat(s("bd"), s("sd"), s("hh"), s("cp"))"#,
             r#"s("bd sd hh cp")"#,
@@ -2713,6 +3183,75 @@ mod tests {
             multiline,
             "note(`<\n  [c#6 - c#6] [g#6 g6 f#6 e6]\n  -!4\n  [-@2 g#6!4@2 f#6@2 e6]@2\n>`).s(\"sine\")",
             &def,
+        );
+    }
+
+    #[test]
+    fn scale_inference_preserves_exact_pitches_and_composes_with_ranges() {
+        let scales_only = SimplifyOptions {
+            scales: true,
+            ..SimplifyOptions::default()
+        };
+        let def = SimplifyOptions::default();
+
+        // Off by default:
+        assert_eq!(
+            simplify_source(r#"note("c4 d4 e4 f4 g4 a4 b4 c5").s("sine")"#, &def),
+            r#"note("c4 d4 e4 f4 g4 a4 b4 c5").s("sine")"#
+        );
+
+        // C major ascending -> degrees -> pass 2 folds contiguous `0 .. 7`!
+        assert_simplifies_identically(
+            r#"note("c4 d4 e4 f4 g4 a4 b4 c5").s("sine")"#,
+            r#"note("0 .. 7").scale("C4:major").s("sine")"#,
+            &scales_only,
+        );
+
+        // A minor pentatonic -> `0 .. 5`!
+        assert_simplifies_identically(
+            r#"note("a3 c4 d4 e4 g4 a4").s("sine")"#,
+            r#"note("0 .. 5").scale("A3:minor:pentatonic").s("sine")"#,
+            &scales_only,
+        );
+
+        // D dorian recognized via tonic evidence (not confused with C major!)
+        assert_simplifies_identically(
+            r#"note("d4 e4 f4 g4 a4 b4 c5 d5").s("sine")"#,
+            r#"note("0 .. 7").scale("D4:dorian").s("sine")"#,
+            &scales_only,
+        );
+
+        // Flat spelling preserved (Eb major) + negative leading-tone degree + chords + weights
+        assert_simplifies_identically(
+            r#"note("eb4 f4 g4 ab4 bb4 d4 eb4").s("sine")"#,
+            r#"note("0 1 2 3 4 -1 0").scale("Eb4:major").s("sine")"#,
+            &scales_only,
+        );
+
+        // Chords & multiline `<...>` preserve structure & weights while rewriting pitches
+        assert_simplifies_identically(
+            "note(`<\n  [a3,c4,e4]@2 [f3,a3,c4]@2\n  [g3,b3,d4]@2 [a3,c4,e4]@2\n>`).s(\"piano\")",
+            "note(`<\n  [0,2,4]@2 [-2,0,2]@2\n  [-1,1,3]@2 [0,2,4]@2\n>`).scale(\"A3:minor\").s(\"piano\")",
+            &scales_only,
+        );
+
+        // Descending range crossing zero into negative degrees (`2 .. -1`)
+        assert_simplifies_identically(
+            r#"note("<[f#5@3 c#6@3 b5 a5] [a5@2 g5@2 f#5@2 e5@2] [f#5]>").s("sine")"#,
+            r#"note("<[0@3 4@3 3 2] [2 .. -1] 0>").scale("F#5:phrygian").s("sine")"#,
+            &scales_only,
+        );
+
+        // Chromatic (out-of-scale) melody must NOT be altered/quantized
+        assert_eq!(
+            simplify_source(r#"note("c4 c#4 d4 d#4 e4 f4").s("sine")"#, &scales_only),
+            r#"note("c4 c#4 d4 d#4 e4 f4").s("sine")"#
+        );
+
+        // Already-scaled chain or too-few-notes (`< 3` distinct pitch classes) left untouched
+        assert_eq!(
+            simplify_source(r#"note("c2 g2 c2 g2").s("sine")"#, &scales_only),
+            r#"note("[c2 g2]*2").s("sine")"#
         );
     }
 

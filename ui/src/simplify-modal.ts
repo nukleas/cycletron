@@ -24,6 +24,7 @@ const RULE_BADGE_LABELS: Record<SimplifyEdit['rule'], string> = {
     slowcat: 'slowcat',
     range: 'range',
     euclid: 'euclid',
+    scale: 'scale',
     combinator: 'cat',
     'bank-factor': 'bank',
     'identity-call': 'no-op',
@@ -56,6 +57,7 @@ class SimplifyModal {
     private chkChains: HTMLInputElement | null = null;
     private chkEuclid: HTMLInputElement | null = null;
     private chkAdsr: HTMLInputElement | null = null;
+    private chkScales: HTMLInputElement | null = null;
     private chkLiveHints: HTMLInputElement | null = null;
 
     init(): void {
@@ -73,6 +75,7 @@ class SimplifyModal {
         this.chkChains = document.getElementById('simplifyOptChains') as HTMLInputElement | null;
         this.chkEuclid = document.getElementById('simplifyOptEuclid') as HTMLInputElement | null;
         this.chkAdsr = document.getElementById('simplifyOptAdsr') as HTMLInputElement | null;
+        this.chkScales = document.getElementById('simplifyOptScales') as HTMLInputElement | null;
         this.chkLiveHints = document.getElementById('simplifyOptLiveHints') as HTMLInputElement | null;
 
         const onOptionChange = () => {
@@ -89,6 +92,7 @@ class SimplifyModal {
             this.chkChains,
             this.chkEuclid,
             this.chkAdsr,
+            this.chkScales,
             this.chkLiveHints,
         ]) {
             chk?.addEventListener('change', onOptionChange);
@@ -127,6 +131,7 @@ class SimplifyModal {
         if (this.chkChains) this.chkChains.checked = this.opts.chains;
         if (this.chkEuclid) this.chkEuclid.checked = this.opts.euclid;
         if (this.chkAdsr) this.chkAdsr.checked = this.opts.adsr;
+        if (this.chkScales) this.chkScales.checked = this.opts.scales;
         if (this.chkLiveHints) this.chkLiveHints.checked = this.opts.liveHints;
     }
 
@@ -138,6 +143,7 @@ class SimplifyModal {
             chains: this.chkChains?.checked ?? true,
             euclid: this.chkEuclid?.checked ?? false,
             adsr: this.chkAdsr?.checked ?? false,
+            scales: this.chkScales?.checked ?? false,
             liveHints: this.chkLiveHints?.checked ?? false,
         };
     }
@@ -213,6 +219,14 @@ class SimplifyModal {
                 ? focusedDiffPreview(edit.before, edit.after, 52)
                 : {before: edit.before.trim().split(/\s+/).join(' '), after: ''};
 
+            let afterText = preview.after || '(removed)';
+            if (edit.rule === 'scale' && preview.after.endsWith('…')) {
+                const scaleTail = edit.after.match(/\.scale\("[^"]+"\)$/);
+                if (scaleTail && !preview.after.includes(scaleTail[0])) {
+                    afterText = `${preview.after}${scaleTail[0]}`;
+                }
+            }
+
             const before = document.createElement('code');
             before.className = 'simplify-before';
             before.textContent = preview.before;
@@ -224,7 +238,7 @@ class SimplifyModal {
 
             const after = document.createElement('code');
             after.className = 'simplify-after';
-            after.textContent = preview.after || '(removed)';
+            after.textContent = afterText;
             after.title = edit.after || '(removed)';
 
             diff.append(before, arrow, after);

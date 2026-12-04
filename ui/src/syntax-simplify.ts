@@ -21,6 +21,7 @@ export type SimplifyRuleId =
     | 'slowcat'
     | 'range'
     | 'euclid'
+    | 'scale'
     | 'combinator'
     | 'bank-factor'
     | 'identity-call'
@@ -35,6 +36,8 @@ export interface SimplifyOptions {
     euclid: boolean;
     chains: boolean;
     adsr: boolean;
+    /** Infer exact musical scales and rewrite `note("c4 d4 e4 ...")` to `note("0 1 2 ...").scale("C4:major")`. */
+    scales: boolean;
     /** Show subtle info hints + 1-click "Simplify to …" actions in the editor. */
     liveHints: boolean;
 }
@@ -55,6 +58,7 @@ export const DEFAULT_SIMPLIFY_OPTIONS: Readonly<SimplifyOptions> = {
     euclid: false,
     chains: true,
     adsr: false,
+    scales: false,
     liveHints: false,
 };
 
@@ -75,6 +79,7 @@ export function loadSimplifyOptions(): SimplifyOptions {
             euclid: typeof parsed.euclid === 'boolean' ? parsed.euclid : DEFAULT_SIMPLIFY_OPTIONS.euclid,
             chains: typeof parsed.chains === 'boolean' ? parsed.chains : DEFAULT_SIMPLIFY_OPTIONS.chains,
             adsr: typeof parsed.adsr === 'boolean' ? parsed.adsr : DEFAULT_SIMPLIFY_OPTIONS.adsr,
+            scales: typeof parsed.scales === 'boolean' ? parsed.scales : DEFAULT_SIMPLIFY_OPTIONS.scales,
             liveHints: typeof parsed.liveHints === 'boolean' ? parsed.liveHints : DEFAULT_SIMPLIFY_OPTIONS.liveHints,
         };
     } catch {
@@ -1042,7 +1047,7 @@ export function simplifyMini(src: string, opts: SimplifyOptions, numericCtx = fa
 // Lezer AST pass for Strudel JS expressions, method chains, and mini strings
 // ---------------------------------------------------------------------------
 
-const NUMERIC_CALLEES = new Set(['n', 'arp', 'struct', 'mask']);
+const NUMERIC_CALLEES = new Set(['n', 'note', 'arp', 'struct', 'mask']);
 const SKIP_MINI_CALLEES = new Set([
     'bank',
     'scale',
@@ -1684,6 +1689,356 @@ function tryFactorStackBank(call: SyntaxNode, code: string): SimplifyEdit | null
     };
 }
 
+// ---------------------------------------------------------------------------
+// Scale inference & degree conversion (`note("c4 d4 e4 ...")` → `note("0 1 2 ...").scale("C4:major")`)
+// ---------------------------------------------------------------------------
+
+interface ParsedPitch {
+    midi: number;
+    pc: number;
+    acc: -1 | 0 | 1;
+}
+
+function parseWesternPitch(tok: string): ParsedPitch | null {
+    if (tok.length < 2 || tok.length > 4) return null;
+    const letter = tok[0].toUpperCase();
+    let base: number;
+    switch (letter) {
+        case 'C':
+            base = 0;
+            break;
+        case 'D':
+            base = 2;
+            break;
+        case 'E':
+            base = 4;
+            break;
+        case 'F':
+            base = 5;
+            break;
+        case 'G':
+            base = 7;
+            break;
+        case 'A':
+            base = 9;
+            break;
+        case 'B':
+            base = 11;
+            break;
+        default:
+            return null;
+    }
+    let acc: -1 | 0 | 1 = 0;
+    let octStr: string;
+    if (tok[1] === '#') {
+        acc = 1;
+        octStr = tok.slice(2);
+    } else if (tok[1] === 'b') {
+        acc = -1;
+        octStr = tok.slice(2);
+    } else {
+        octStr = tok.slice(1);
+    }
+    let oct: number;
+    if (octStr === '-1') oct = -1;
+    else if (octStr.length === 1 && octStr >= '0' && octStr <= '9') oct = Number(octStr);
+    else return null;
+
+    const midi = (oct + 1) * 12 + base + acc;
+    if (midi < 0 || midi > 127) return null;
+    const pc = ((midi % 12) + 12) % 12;
+    return {midi, pc, acc};
+}
+
+interface ScaleCandidate {
+    name: string;
+    intervals: readonly number[];
+    isMinorThird: boolean;
+    isPentatonic: boolean;
+    modeBonus: number;
+}
+
+const SCALE_CANDIDATES: readonly ScaleCandidate[] = [
+    {name: 'major', intervals: [0, 2, 4, 5, 7, 9, 11], isMinorThird: false, isPentatonic: false, modeBonus: 14},
+    {name: 'minor', intervals: [0, 2, 3, 5, 7, 8, 10], isMinorThird: true, isPentatonic: false, modeBonus: 13},
+    {name: 'pentatonic', intervals: [0, 2, 4, 7, 9], isMinorThird: false, isPentatonic: true, modeBonus: 10},
+    {name: 'minor:pentatonic', intervals: [0, 3, 5, 7, 10], isMinorThird: true, isPentatonic: true, modeBonus: 10},
+    {name: 'dorian', intervals: [0, 2, 3, 5, 7, 9, 10], isMinorThird: true, isPentatonic: false, modeBonus: 5},
+    {name: 'mixolydian', intervals: [0, 2, 4, 5, 7, 9, 10], isMinorThird: false, isPentatonic: false, modeBonus: 4.5},
+    {name: 'phrygian', intervals: [0, 1, 3, 5, 7, 8, 10], isMinorThird: true, isPentatonic: false, modeBonus: 4.5},
+    {name: 'lydian', intervals: [0, 2, 4, 6, 7, 9, 11], isMinorThird: false, isPentatonic: false, modeBonus: 4},
+    {name: 'harmonic:minor', intervals: [0, 2, 3, 5, 7, 8, 11], isMinorThird: true, isPentatonic: false, modeBonus: 3.5},
+    {name: 'melodic:minor', intervals: [0, 2, 3, 5, 7, 9, 11], isMinorThird: true, isPentatonic: false, modeBonus: 3},
+    {name: 'blues', intervals: [0, 3, 5, 6, 7, 10], isMinorThird: true, isPentatonic: false, modeBonus: 3},
+];
+
+const SHARP_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
+const FLAT_NAMES = ['C', 'Db', 'D', 'Eb', 'E', 'F', 'Gb', 'G', 'Ab', 'A', 'Bb', 'B'];
+
+interface InferredScale {
+    scaleSpec: string;
+    rootMidi: number;
+    intervals: readonly number[];
+}
+
+function divEuclid(a: number, b: number): number {
+    return Math.floor(a / b);
+}
+
+function remEuclid(a: number, b: number): number {
+    return ((a % b) + b) % b;
+}
+
+function popcount12(mask: number): number {
+    let n = mask;
+    let c = 0;
+    while (n) {
+        n &= n - 1;
+        c++;
+    }
+    return c;
+}
+
+function inferBestScale(notes: ParsedPitch[]): InferredScale | null {
+    if (notes.length < 4) return null;
+    let mask = 0;
+    const pcCounts = new Array<number>(12).fill(0);
+    let flats = 0;
+    let sharps = 0;
+    let minMidi = Infinity;
+    let lowestPc = notes[0].pc;
+
+    for (const n of notes) {
+        mask |= 1 << n.pc;
+        pcCounts[n.pc]++;
+        if (n.acc < 0) flats++;
+        else if (n.acc > 0) sharps++;
+        if (n.midi < minMidi) {
+            minMidi = n.midi;
+            lowestPc = n.pc;
+        }
+    }
+
+    const distinctPcs = popcount12(mask);
+    if (distinctPcs < 3) return null;
+
+    const firstPc = notes[0].pc;
+    const lastPc = notes[notes.length - 1].pc;
+    const total = notes.length;
+
+    let bestScore = -Infinity;
+    let bestRootPc = -1;
+    let bestCand: ScaleCandidate | null = null;
+
+    for (let rootPc = 0; rootPc < 12; rootPc++) {
+        for (const cand of SCALE_CANDIDATES) {
+            let scaleMask = 0;
+            for (const iv of cand.intervals) scaleMask |= 1 << ((rootPc + iv) % 12);
+            if ((mask & scaleMask) !== mask) continue;
+            if (cand.isPentatonic && distinctPcs < 4) continue;
+
+            let score = cand.modeBonus;
+            if (rootPc === firstPc) score += 40;
+            if (rootPc === lastPc) score += 25;
+            if (rootPc === lowestPc) score += 20;
+            score += (pcCounts[rootPc] / total) * 30;
+            if (mask & (1 << ((rootPc + 7) % 12))) score += 15;
+            const thirdIv = cand.isMinorThird ? 3 : 4;
+            if (mask & (1 << ((rootPc + thirdIv) % 12))) score += 10;
+            if (distinctPcs === cand.intervals.length) score += 25;
+            if (cand.isPentatonic && distinctPcs >= 4) score += 15;
+
+            if (score > bestScore) {
+                bestScore = score;
+                bestRootPc = rootPc;
+                bestCand = cand;
+            }
+        }
+    }
+
+    if (!bestCand || bestRootPc < 0) return null;
+
+    // Choose the root octave that places as many notes as possible inside the home
+    // octave `0..=len` while keeping every degree within `-7..=21`.
+    const len = bestCand.intervals.length;
+    let bestCost = Infinity;
+    let rootOct = -1;
+    let rootMidi = -1;
+    for (let candOct = -1; candOct <= 9; candOct++) {
+        const candRootMidi = (candOct + 1) * 12 + bestRootPc;
+        let cost = 0;
+        let ok = true;
+        for (const n of notes) {
+            const diff = n.midi - candRootMidi;
+            const octOff = divEuclid(diff, 12);
+            const semi = remEuclid(diff, 12);
+            const idx = bestCand.intervals.indexOf(semi);
+            if (idx < 0) {
+                ok = false;
+                break;
+            }
+            const deg = octOff * len + idx;
+            if (deg < -7 || deg > 21) {
+                ok = false;
+                break;
+            }
+            if (deg === 0) cost -= 0.5;
+            else if (deg < 0) cost += 2.0 + -deg * 0.5;
+            else if (deg > len) cost += 1.0 + (deg - len) * 0.5;
+        }
+        if (ok && cost < bestCost) {
+            bestCost = cost;
+            rootOct = candOct;
+            rootMidi = candRootMidi;
+        }
+    }
+    if (!Number.isFinite(bestCost)) return null;
+
+    const pcName = flats > sharps ? FLAT_NAMES[bestRootPc] : SHARP_NAMES[bestRootPc];
+    return {
+        scaleSpec: `${pcName}${rootOct}:${bestCand.name}`,
+        rootMidi,
+        intervals: bestCand.intervals,
+    };
+}
+
+function tryScaleNoteBody(
+    body: string,
+    quote: string,
+): {after: string; scaleSpec: string; noteCount: number} | null {
+    const spans: Array<{start: number; end: number; pitch: ParsedPitch}> = [];
+    const n = body.length;
+    let i = 0;
+    while (i < n) {
+        const ch = body[i];
+        if (/\s/.test(ch) || '[]<>{},|^'.includes(ch)) {
+            i++;
+            continue;
+        }
+        if (ch === '(') {
+            i++;
+            while (i < n && body[i] !== ')') i++;
+            if (i < n) i++;
+            continue;
+        }
+        if ('*!@/?%:'.includes(ch)) {
+            i++;
+            while (i < n && ((body[i] >= '0' && body[i] <= '9') || body[i] === '.')) i++;
+            continue;
+        }
+        const start = i;
+        while (i < n && !/\s/.test(body[i]) && !'[]<>{}(),|*!@/?%:^'.includes(body[i])) {
+            i++;
+        }
+        const tok = body.slice(start, i);
+        if (tok === '~' || tok === '-' || tok === '_' || tok === '.' || tok === '..') continue;
+        const pitch = parseWesternPitch(tok);
+        if (!pitch) return null;
+        spans.push({start, end: i, pitch});
+    }
+
+    const inferred = inferBestScale(spans.map((s) => s.pitch));
+    if (!inferred) return null;
+
+    let rewritten = '';
+    let pos = 0;
+    const len = inferred.intervals.length;
+    for (const sp of spans) {
+        const diff = sp.pitch.midi - inferred.rootMidi;
+        const deg = divEuclid(diff, 12) * len + inferred.intervals.indexOf(remEuclid(diff, 12));
+        rewritten += body.slice(pos, sp.start) + String(deg);
+        pos = sp.end;
+    }
+    rewritten += body.slice(pos);
+
+    return {
+        after: `note(${quote}${rewritten}${quote}).scale("${inferred.scaleSpec}")`,
+        scaleSpec: inferred.scaleSpec,
+        noteCount: spans.length,
+    };
+}
+
+/**
+ * If a scanned string is the sole argument of a `note(...)` call, return the
+ * `[callStart, callEnd]` span covering `note(...)`, or null.
+ */
+function enclosingNoteCallSpan(code: string, lit: ScannedString): {from: number; to: number} | null {
+    // Check preceding `note(`
+    let p = lit.quoteStart;
+    while (p > 0 && /\s/.test(code[p - 1])) p--;
+    if (p === 0 || code[p - 1] !== '(') return null;
+    p--;
+    while (p > 0 && /\s/.test(code[p - 1])) p--;
+    const identEnd = p;
+    while (p > 0 && /[A-Za-z0-9_$]/.test(code[p - 1])) p--;
+    if (code.slice(p, identEnd) !== 'note') return null;
+
+    // Check closing `)` right after string literal
+    let q = lit.quoteEnd;
+    while (q < code.length && /\s/.test(code[q])) q++;
+    if (q >= code.length || code[q] !== ')') return null;
+
+    return {from: p, to: q + 1};
+}
+
+/**
+ * Check if the method chain immediately following `callEnd` already calls
+ * `.scale()`, `.voicing()`, or `.scaleTranspose()` / `.scaleTrans()` / `.strans()`.
+ */
+function chainHasScaleOrVoicing(code: string, callEnd: number): boolean {
+    const blocked = new Set(['scale', 'voicing', 'scaleTranspose', 'scaleTrans', 'strans']);
+    let pos = callEnd;
+    const n = code.length;
+    for (;;) {
+        while (pos < n) {
+            if (/\s/.test(code[pos])) {
+                pos++;
+            } else if (code[pos] === '/' && code[pos + 1] === '/') {
+                pos += 2;
+                while (pos < n && code[pos] !== '\n') pos++;
+            } else if (code[pos] === '/' && code[pos + 1] === '*') {
+                pos += 2;
+                while (pos + 1 < n && !(code[pos] === '*' && code[pos + 1] === '/')) pos++;
+                pos = Math.min(n, pos + 2);
+            } else {
+                break;
+            }
+        }
+        if (pos >= n || code[pos] !== '.') break;
+        pos++;
+        while (pos < n && /\s/.test(code[pos])) pos++;
+        const nameStart = pos;
+        while (pos < n && /[A-Za-z0-9_$]/.test(code[pos])) pos++;
+        if (pos === nameStart) break;
+        const name = code.slice(nameStart, pos);
+        while (pos < n && /\s/.test(code[pos])) pos++;
+        if (pos >= n || code[pos] !== '(') break;
+        if (blocked.has(name)) return true;
+        // Skip balanced `(...)`
+        let depth = 0;
+        while (pos < n) {
+            const c = code[pos];
+            if (c === '"' || c === "'" || c === '`') {
+                pos++;
+                while (pos < n && code[pos] !== c) {
+                    if (code[pos] === '\\') pos++;
+                    pos++;
+                }
+            } else if (c === '(') {
+                depth++;
+            } else if (c === ')') {
+                depth--;
+                if (depth === 0) {
+                    pos++;
+                    break;
+                }
+            }
+            pos++;
+        }
+    }
+    return false;
+}
+
 /**
  * Find non-overlapping syntax simplifications in `code` under `opts`.
  * Accepts an existing Lezer `Tree` from CodeMirror to avoid reparsing.
@@ -1695,16 +2050,41 @@ export function findSimplifications(
 ): SimplifyEdit[] {
     const found: SimplifyEdit[] = [];
 
-    // 1. Mini-notation string literals (`"…"`, `'…'`, `` `…` ``, single- or multi-line).
-    if (opts.repeats || opts.slowcat || opts.ranges || opts.euclid) {
+    // 1. Mini-notation string literals (`"…"`, `'…'`, `` `…` ``, single- or multi-line),
+    //    plus opt-in scale inference on `note("...")` calls.
+    if (opts.repeats || opts.slowcat || opts.ranges || opts.euclid || opts.scales) {
         for (const lit of scanMiniStrings(code)) {
             if (isPickSelector(code, lit.quoteEnd) || isObjectKey(code, lit.quoteEnd)) continue;
             const callee = enclosingCallName(code, lit.quoteStart);
             if (callee && SKIP_MINI_CALLEES.has(callee)) continue;
             if (lit.text.includes('://')) continue;
 
-            const numericCtx = callee !== null && NUMERIC_CALLEES.has(callee);
-            collectMiniEdits(lit.text, lit.innerFrom, opts, numericCtx, found);
+            if (opts.scales && callee === 'note') {
+                const callSpan = enclosingNoteCallSpan(code, lit);
+                if (callSpan && !chainHasScaleOrVoicing(code, callSpan.to)) {
+                    const scaled = tryScaleNoteBody(lit.text, code[lit.quoteStart]);
+                    if (scaled) {
+                        const before = code.slice(callSpan.from, callSpan.to);
+                        const summary =
+                            before.length <= 56 && scaled.after.length <= 64 && !before.includes('\n')
+                                ? `${before} → ${scaled.after}`
+                                : `Convert ${scaled.noteCount} notes to degrees in .scale("${scaled.scaleSpec}")`;
+                        found.push({
+                            rule: 'scale',
+                            from: callSpan.from,
+                            to: callSpan.to,
+                            before,
+                            after: scaled.after,
+                            summary,
+                        });
+                    }
+                }
+            }
+
+            if (opts.repeats || opts.slowcat || opts.ranges || opts.euclid) {
+                const numericCtx = callee !== null && NUMERIC_CALLEES.has(callee);
+                collectMiniEdits(lit.text, lit.innerFrom, opts, numericCtx, found);
+            }
         }
     }
 

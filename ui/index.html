@@ -1036,6 +1036,13 @@
                             <small><code>.attack(a).decay(d).sustain(s).release(r)</code> → <code>.adsr("a:d:s:r")</code></small>
                         </span>
                     </label>
+                    <label class="simplify-opt">
+                        <input type="checkbox" id="simplifyOptScales">
+                        <span>
+                            <strong>Infer musical scales</strong>
+                            <small><code>note("c4 d4 e4 f4 g4 a4 b4 c5")</code> → <code>note("0 .. 7").scale("C4:major")</code></small>
+                        </span>
+                    </label>
                 </div>
                 <label class="simplify-live-toggle">
                     <input type="checkbox" id="simplifyOptLiveHints">
