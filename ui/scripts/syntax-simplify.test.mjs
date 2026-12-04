@@ -134,7 +134,7 @@ test('chains collapse fastcat/slowcat, strip no-op/overridden controls, factor .
             'stack(s("bd*4").gain(0.8).bank("RolandTR909"), s("~ cp ~ cp").gain(0.5).bank("RolandTR909"))',
             ALL_OPTS,
         ).code,
-        'stack(s("bd*4").gain(0.8), s("~ cp ~ cp").gain(0.5)).bank("RolandTR909")',
+        'stack(s("bd*4").gain(0.8), s("[~ cp]*2").gain(0.5)).bank("RolandTR909")',
     );
     assert.equal(
         applySimplifications(
@@ -143,4 +143,153 @@ test('chains collapse fastcat/slowcat, strip no-op/overridden controls, factor .
         ).code,
         'note("c3").s("sawtooth").adsr("0.01:0.2:0.5:0.4")',
     );
+});
+
+test('inline periodic repeats, weight GCD, weighted runs, templates, and style preservation', () => {
+    const {applySimplifications, findSimplifications, DEFAULT_SIMPLIFY_OPTIONS} = mod;
+
+    // Periodic multi-token sequences (checked before RLE so boundary rests keep symmetry)
+    assert.equal(applySimplifications('s("~ hh ~ hh ~ hh ~ hh")', DEFAULT_SIMPLIFY_OPTIONS).code, 's("[~ hh]*4")');
+    assert.equal(
+        applySimplifications('s("bd ~ ~ ~ bd ~ ~ ~ bd ~ ~ ~ bd ~ ~ ~")', DEFAULT_SIMPLIFY_OPTIONS).code,
+        's("[bd ~!3]*4")',
+    );
+    assert.equal(
+        applySimplifications('s("~ ~ ~ ~ sd ~ ~ ~ ~ ~ ~ ~ sd ~ ~ ~")', DEFAULT_SIMPLIFY_OPTIONS).code,
+        's("[~!4 sd ~!3]*2")',
+    );
+    assert.equal(
+        applySimplifications('note("c4").struct("1 ~ ~ 1 ~ ~ 1 ~ 1 ~ ~ 1 ~ ~ 1 ~").s("sine")', ALL_OPTS).code,
+        'note("c4").struct("1(3,8)*2").s("sine")',
+    );
+
+    // Whole-sequence uniform repeat on non-atoms
+    assert.equal(applySimplifications('s("[bd sd] [bd sd]")', DEFAULT_SIMPLIFY_OPTIONS).code, 's("[bd sd]*2")');
+    assert.equal(
+        applySimplifications('note("[d3,f3,a3] [d3,f3,a3]").s("sine")', DEFAULT_SIMPLIFY_OPTIONS).code,
+        'note("[d3,f3,a3]*2").s("sine")',
+    );
+    assert.equal(applySimplifications('s("sd*4 sd*4")', DEFAULT_SIMPLIFY_OPTIONS).code, 's("sd*8")');
+    assert.equal(applySimplifications('s("bd*2 bd*2 bd*2 bd*2")', DEFAULT_SIMPLIFY_OPTIONS).code, 's("bd*8")');
+    assert.equal(applySimplifications('s("bd(3,8) bd(3,8)")', DEFAULT_SIMPLIFY_OPTIONS).code, 's("bd(3,8)*2")');
+    assert.equal(applySimplifications('note("e4@4 e4@4").s("sine")', DEFAULT_SIMPLIFY_OPTIONS).code, 'note("e4*2").s("sine")');
+
+    // Cycle-variant `<a b> <a b>` uses `!2`, never `*2`
+    assert.equal(
+        applySimplifications('note("<c4 e4> <c4 e4>").s("sine")', DEFAULT_SIMPLIFY_OPTIONS).code,
+        'note("<c4 e4>!2").s("sine")',
+    );
+
+    // Complex run-of-2 & weighted runs (`x!r@w`)
+    assert.equal(
+        applySimplifications('note("[a3,c4,e4] [a3,c4,e4] [f3,a3,c4] [g3,b3,d4]").s("sine")', DEFAULT_SIMPLIFY_OPTIONS).code,
+        'note("[a3,c4,e4]!2 [f3,a3,c4] [g3,b3,d4]").s("sine")',
+    );
+    assert.equal(applySimplifications('s("sd*4 sd*4 sd*8 sd*8")', DEFAULT_SIMPLIFY_OPTIONS).code, 's("sd*4!2 sd*8!2")');
+    assert.equal(
+        applySimplifications('note("e4@4 e4@4 e4@3 ~").s("sine")', DEFAULT_SIMPLIFY_OPTIONS).code,
+        'note("e4!2@4 e4@3 ~").s("sine")',
+    );
+    assert.equal(
+        applySimplifications('note("<e1@4 e1@4 c2>").s("sine")', DEFAULT_SIMPLIFY_OPTIONS).code,
+        'note("<e1!2@4 c2>").s("sine")',
+    );
+
+    // Weight GCD & single-child weighted brackets (`[~@32]` -> `~@32`)
+    assert.equal(applySimplifications('s("[~@8 sd:14@8 ~@8 sd:14@8]")', DEFAULT_SIMPLIFY_OPTIONS).code, 's("[~ sd:14]*2")');
+    assert.equal(
+        applySimplifications('note("[a4@4 a4@4 a4@4 g4@4 g4@4 e4@4 d4@4 [d4,e4]@4]").s("sine")', DEFAULT_SIMPLIFY_OPTIONS).code,
+        'note("a4!3 g4 g4 e4 d4 [d4,e4]").s("sine")',
+    );
+    assert.equal(
+        applySimplifications('note("<[~@32] [~@32] [~@32] [g2@6 ~@26]>").s("sine")', DEFAULT_SIMPLIFY_OPTIONS).code,
+        'note("<~@96 [g2@3 ~@13]>").s("sine")',
+    );
+
+    // Adjacent rest, rep, and elongation consolidation
+    assert.equal(applySimplifications('note("~@4 ~ c4").s("sine")', DEFAULT_SIMPLIFY_OPTIONS).code, 'note("~@5 c4").s("sine")');
+    assert.equal(applySimplifications('note("c4!2 c4 g4").s("sine")', DEFAULT_SIMPLIFY_OPTIONS).code, 'note("c4!3 g4").s("sine")');
+    assert.equal(applySimplifications('note("c4@2 _ d4").s("sine")', DEFAULT_SIMPLIFY_OPTIONS).code, 'note("c4@3 d4").s("sine")');
+
+    // Compact comma preservation & no false positive on `-` rest style
+    assert.equal(
+        applySimplifications(
+            'note("<[a3,c#4,e4,g#4] [a3,c#4,e4,g#4] [a3,d4,f#4,a4] [a3,c#4,f#4,a4]>").s("sine")',
+            DEFAULT_SIMPLIFY_OPTIONS,
+        ).code,
+        'note("<[a3,c#4,e4,g#4]!2 [a3,d4,f#4,a4] [a3,c#4,f#4,a4]>").s("sine")',
+    );
+    assert.equal(findSimplifications('s("bd - sd -")', DEFAULT_SIMPLIFY_OPTIONS).length, 0);
+
+    // Multiline backtick template strings, multiline `"..."`, YAML frontmatter, and `const` declarations
+    assert.equal(
+        applySimplifications(
+            'note(`<\n  [- a2 - a2 - a2 - a2] [- f2 - f2 - f2 - f2]\n  [- a2 - a2 - a2 - a2] [- f2 - f2 - f2 - f2]\n>`).s("sine")',
+            DEFAULT_SIMPLIFY_OPTIONS,
+        ).code,
+        'note(`<[- a2]*4 [- f2]*4>`).s("sine")',
+    );
+    assert.equal(
+        applySimplifications(
+            '---\nname: "a a a a"\n---\nconst hat = "~ hh ~ hh ~ hh ~ hh";\ns(hat)',
+            DEFAULT_SIMPLIFY_OPTIONS,
+        ).code,
+        '---\nname: "a a a a"\n---\nconst hat = "[~ hh]*4";\ns(hat)',
+    );
+    assert.equal(
+        applySimplifications('s("<\n  [~@8 sd:14@8 ~@8 sd:14@8]\n  [~@8 sd:14@8 ~@8 sd:14@8]\n>")', DEFAULT_SIMPLIFY_OPTIONS).code,
+        's("[~ sd:14]*2")',
+    );
+
+    // Scoped bailout: `?` stays opaque without blocking neighboring repeats, and `bd? bd?` stays untouched
+    assert.equal(applySimplifications('s("bd? hh hh hh hh")', DEFAULT_SIMPLIFY_OPTIONS).code, 's("bd? hh!4")');
+    assert.equal(findSimplifications('s("bd? bd? bd? bd?")', DEFAULT_SIMPLIFY_OPTIONS).length, 0);
+});
+
+test('multiline <...> and stacked patterns emit pinpoint sub-span edits and focused diff previews', () => {
+    const {applySimplifications, findSimplifications, focusedDiffPreview, DEFAULT_SIMPLIFY_OPTIONS} = mod;
+
+    // Multiline <...> where outer period does not fold: emits pinpoint sub-span edits and preserves line layout
+    const multiline = [
+        'note(`<',
+        '  [C#6 - C#6] [G#6 G6 F#6 E6]',
+        '  - - - -',
+        '  [-@2 G#6@2 G#6@2 G#6@2 G#6@2 F#6@2 E6]@2',
+        '>`)',
+    ].join('\n');
+    const edits = findSimplifications(multiline, DEFAULT_SIMPLIFY_OPTIONS);
+    assert.equal(edits.length, 2);
+    assert.equal(edits[0].before, '- - - -');
+    assert.equal(edits[0].after, '-!4');
+    assert.equal(edits[1].before, 'G#6@2 G#6@2 G#6@2 G#6@2');
+    assert.equal(edits[1].after, 'G#6!4@2');
+    assert.equal(
+        applySimplifications(multiline, DEFAULT_SIMPLIFY_OPTIONS).code,
+        [
+            'note(`<',
+            '  [C#6 - C#6] [G#6 G6 F#6 E6]',
+            '  -!4',
+            '  [-@2 G#6!4@2 F#6@2 E6]@2',
+            '>`)',
+        ].join('\n'),
+    );
+
+    // Long multi-voice `,` stack emits one pinpoint edit per voice
+    const acid = 's("bd ~ ~ ~ bd ~ ~ ~ bd ~ ~ ~ bd ~ ~ ~, ~ ~ ~ ~ cp ~ ~ ~ ~ ~ ~ ~ cp ~ ~ ~, ~ hh ~ hh ~ hh ~ hh ~ hh ~ hh ~ hh ~ hh")';
+    const acidEdits = findSimplifications(acid, DEFAULT_SIMPLIFY_OPTIONS);
+    assert.equal(acidEdits.length, 3);
+    assert.equal(acidEdits[0].after, '[bd ~!3]*4');
+    assert.equal(acidEdits[1].after, '[~!4 cp ~!3]*2');
+    assert.equal(acidEdits[2].after, '[~ hh]*8');
+    assert.equal(
+        applySimplifications(acid, DEFAULT_SIMPLIFY_OPTIONS).code,
+        's("[bd ~!3]*4, [~!4 cp ~!3]*2, [~ hh]*8")',
+    );
+
+    // Focused diff preview trims long identical prefixes so tooltips never show `"same…" → "same…"`
+    const longPrefix = 'c4 d4 e4 f4 g4 a4 b4 c5 d5 e5 f5 g5 a5 b5 c6 d6 e6 f6';
+    const prev = focusedDiffPreview(`${longPrefix} g6 g6 g6 g6`, `${longPrefix} g6!4`, 40);
+    assert.ok(prev.before.includes('g6 g6 g6 g6'), `expected changed tokens in before: ${prev.before}`);
+    assert.ok(prev.after.includes('g6!4'), `expected changed tokens in after: ${prev.after}`);
+    assert.notEqual(prev.before, prev.after);
 });

@@ -12,6 +12,7 @@ import {dismissibleModal} from './modal-utils.js';
 import {
     applySimplifications,
     findSimplifications,
+    focusedDiffPreview,
     loadSimplifyOptions,
     saveSimplifyOptions,
     type SimplifyEdit,
@@ -44,6 +45,7 @@ class SimplifyModal {
     private inited = false;
 
     private opts: SimplifyOptions = loadSimplifyOptions();
+    private currentCode = '';
     private currentEdits: SimplifyEdit[] = [];
     private selectedIndices = new Set<number>();
 
@@ -143,9 +145,29 @@ class SimplifyModal {
     private recompute(): void {
         const editor = getEditor();
         const code = editor?.getCode() ?? '';
+        this.currentCode = code;
         this.currentEdits = code ? findSimplifications(code, this.opts) : [];
         this.selectedIndices = new Set(this.currentEdits.map((_, idx) => idx));
         this.renderList();
+    }
+
+    private computeLineStarts(code: string): number[] {
+        const starts = [0];
+        for (let i = 0; i < code.length; i++) {
+            if (code.charCodeAt(i) === 10) starts.push(i + 1);
+        }
+        return starts;
+    }
+
+    private lineForOffset(starts: number[], offset: number): number {
+        let lo = 0;
+        let hi = starts.length - 1;
+        while (lo < hi) {
+            const mid = (lo + hi + 1) >> 1;
+            if (starts[mid] <= offset) lo = mid;
+            else hi = mid - 1;
+        }
+        return lo + 1;
     }
 
     private renderList(): void {
@@ -161,6 +183,8 @@ class SimplifyModal {
             return;
         }
 
+        const lineStarts = this.computeLineStarts(this.currentCode);
+
         this.currentEdits.forEach((edit, idx) => {
             const row = document.createElement('label');
             row.className = 'simplify-row';
@@ -174,6 +198,10 @@ class SimplifyModal {
                 this.updateFooter();
             });
 
+            const lineEl = document.createElement('span');
+            lineEl.className = 'simplify-line';
+            lineEl.textContent = `L${this.lineForOffset(lineStarts, edit.from)}`;
+
             const badge = document.createElement('span');
             badge.className = 'simplify-badge';
             badge.textContent = RULE_BADGE_LABELS[edit.rule];
@@ -181,9 +209,14 @@ class SimplifyModal {
             const diff = document.createElement('div');
             diff.className = 'simplify-diff';
 
+            const preview = edit.after
+                ? focusedDiffPreview(edit.before, edit.after, 52)
+                : {before: edit.before.trim().split(/\s+/).join(' '), after: ''};
+
             const before = document.createElement('code');
             before.className = 'simplify-before';
-            before.textContent = edit.before;
+            before.textContent = preview.before;
+            before.title = edit.before;
 
             const arrow = document.createElement('span');
             arrow.className = 'simplify-arrow';
@@ -191,10 +224,11 @@ class SimplifyModal {
 
             const after = document.createElement('code');
             after.className = 'simplify-after';
-            after.textContent = edit.after || '(removed)';
+            after.textContent = preview.after || '(removed)';
+            after.title = edit.after || '(removed)';
 
             diff.append(before, arrow, after);
-            row.append(chk, badge, diff);
+            row.append(chk, lineEl, badge, diff);
             this.listEl?.appendChild(row);
         });
 

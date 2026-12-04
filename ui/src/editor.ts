@@ -738,13 +738,19 @@ export class StrudelEditor {
                 for (const s of sims) {
                     const from = Math.max(0, Math.min(s.from, docLen - 1));
                     const to = Math.max(from + 1, Math.min(s.to, docLen));
+                    const flatAfter = s.after.trim().split(/\s+/).join(' ');
+                    const actionName = !s.after
+                        ? 'Remove'
+                        : flatAfter.length <= 28
+                          ? `Simplify → ${flatAfter}`
+                          : 'Apply simplification';
                     diagnostics.push({
                         from,
                         to,
                         severity: 'info',
                         message: `Simplify (${s.rule}): ${s.summary}`,
                         actions: [{
-                            name: s.after ? `Simplify → ${s.after.slice(0, 32)}` : 'Remove',
+                            name: actionName,
                             apply: (view) => {
                                 view.dispatch({
                                     changes: {

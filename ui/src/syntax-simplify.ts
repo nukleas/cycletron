@@ -154,22 +154,112 @@ function matchEuclid(mask: boolean[]): {pulses: number; steps: number; rot: numb
 
 type MNode =
     | {kind: 'atom'; text: string}
-    | {kind: 'rest'}
+    | {kind: 'rest'; ch: '~' | '-'}
     | {kind: 'elongate'}
     | {kind: 'raw'; text: string}
     | {kind: 'group'; inner: MNode}
     | {kind: 'alt'; items: MNode[]}
     | {kind: 'seq'; items: MNode[]}
-    | {kind: 'stack'; items: MNode[]}
+    | {kind: 'stack'; items: MNode[]; spaced: boolean}
     | {kind: 'weight'; base: MNode; n: number}
     | {kind: 'rep'; base: MNode; n: number}
-    | {kind: 'fast'; base: MNode; n: string};
+    | {kind: 'fast'; base: MNode; n: string}
+    | {kind: 'slow'; base: MNode; n: string};
 
-const FORBIDDEN_ATOM_CHARS = /[[\]<>{},|*!@/?()]/;
-const BAILOUT_MINI_CHARS = /[{}|?%^]/;
+interface RuleHits {
+    repeats: boolean;
+    slowcat: boolean;
+    range: boolean;
+    euclid: boolean;
+}
+
+function emptyHits(): RuleHits {
+    return {repeats: false, slowcat: false, range: false, euclid: false};
+}
+
+function anyHit(h: RuleHits): boolean {
+    return h.repeats || h.slowcat || h.range || h.euclid;
+}
+
+function primaryRule(h: RuleHits): SimplifyRuleId {
+    if (h.euclid) return 'euclid';
+    if (h.range) return 'range';
+    if (h.slowcat && !h.repeats) return 'slowcat';
+    if (h.repeats) return 'repeats';
+    return 'slowcat';
+}
+
+const FORBIDDEN_ATOM_CHARS = /[[\]<>{},|*!@/?()%^]/;
+const NONDETERMINISTIC_RAW = /[?|{}^%]/;
+const CYCLE_VARIANT_RAW = /[<>/?|{}^%]/;
 
 function isPlainAtom(s: string): boolean {
     return s.length > 0 && s !== '~' && s !== '-' && s !== '_' && !FORBIDDEN_ATOM_CHARS.test(s);
+}
+
+function isDeterministic(node: MNode): boolean {
+    switch (node.kind) {
+        case 'atom':
+        case 'rest':
+        case 'elongate':
+            return true;
+        case 'raw':
+            return !NONDETERMINISTIC_RAW.test(node.text);
+        case 'group':
+            return isDeterministic(node.inner);
+        case 'weight':
+        case 'rep':
+        case 'fast':
+        case 'slow':
+            return isDeterministic(node.base);
+        case 'alt':
+        case 'seq':
+        case 'stack':
+            return node.items.every(isDeterministic);
+    }
+}
+
+/**
+ * True when `node` produces identical events on every cycle (so `.fast(N)` repeats it
+ * identically without advancing an inner `<…>` alternation or `/N` slow cycle).
+ */
+function isCycleInvariant(node: MNode): boolean {
+    switch (node.kind) {
+        case 'atom':
+        case 'rest':
+        case 'elongate':
+            return true;
+        case 'alt':
+        case 'slow':
+            return false;
+        case 'raw':
+            return !CYCLE_VARIANT_RAW.test(node.text);
+        case 'group':
+            return isCycleInvariant(node.inner);
+        case 'weight':
+        case 'rep':
+        case 'fast':
+            return isCycleInvariant(node.base);
+        case 'seq':
+        case 'stack':
+            return node.items.every(isCycleInvariant);
+    }
+}
+
+function topCommasSpaced(s: string): boolean {
+    let depth = 0;
+    let spaced = 0;
+    let compact = 0;
+    for (let i = 0; i < s.length; i++) {
+        const ch = s[i];
+        if (ch === '[' || ch === '<' || ch === '{' || ch === '(') depth++;
+        else if (ch === ']' || ch === '>' || ch === '}' || ch === ')') depth--;
+        else if (ch === ',' && depth === 0) {
+            if (i + 1 < s.length && /\s/.test(s[i + 1])) spaced++;
+            else compact++;
+        }
+    }
+    return spaced >= compact;
 }
 
 function isWrapped(t: string, open: string, close: string): boolean {
@@ -187,25 +277,38 @@ function isWrapped(t: string, open: string, close: string): boolean {
     return depth === 0;
 }
 
-function splitTop(s: string, sep: string): string[] {
-    const out: string[] = [];
+interface TokenSpan {
+    text: string;
+    from: number;
+    to: number;
+}
+
+function splitTopWithSpans(s: string, sep: string, baseOffset = 0): TokenSpan[] {
+    const out: TokenSpan[] = [];
     let depth = 0;
     let start = 0;
+    const pushTrimmed = (a: number, b: number) => {
+        let lo = a;
+        let hi = b;
+        while (lo < hi && /\s/.test(s[lo])) lo++;
+        while (hi > lo && /\s/.test(s[hi - 1])) hi--;
+        out.push({text: s.slice(lo, hi), from: baseOffset + lo, to: baseOffset + hi});
+    };
     for (let i = 0; i < s.length; i++) {
         const ch = s[i];
         if (ch === '[' || ch === '<' || ch === '{' || ch === '(') depth++;
         else if (ch === ']' || ch === '>' || ch === '}' || ch === ')') depth--;
         else if (ch === sep && depth === 0) {
-            out.push(s.slice(start, i).trim());
+            pushTrimmed(start, i);
             start = i + 1;
         }
     }
-    out.push(s.slice(start).trim());
+    pushTrimmed(start, s.length);
     return out;
 }
 
-function splitWhitespaceTop(s: string): string[] {
-    const out: string[] = [];
+function splitWhitespaceTopWithSpans(s: string, baseOffset = 0): TokenSpan[] {
+    const out: TokenSpan[] = [];
     let depth = 0;
     let tokStart = -1;
     for (let i = 0; i < s.length; i++) {
@@ -217,43 +320,54 @@ function splitWhitespaceTop(s: string): string[] {
             depth--;
         } else if (/\s/.test(ch) && depth <= 0) {
             if (tokStart >= 0) {
-                out.push(s.slice(tokStart, i));
+                out.push({text: s.slice(tokStart, i), from: baseOffset + tokStart, to: baseOffset + i});
                 tokStart = -1;
             }
         } else if (tokStart < 0) {
             tokStart = i;
         }
     }
-    if (tokStart >= 0) out.push(s.slice(tokStart));
+    if (tokStart >= 0) {
+        out.push({text: s.slice(tokStart), from: baseOffset + tokStart, to: baseOffset + s.length});
+    }
     return out;
 }
 
-function splitSuffixModifier(t: string): {base: string; op: '!' | '@' | '*'; tail: string} | null {
+function splitTop(s: string, sep: string): string[] {
+    return splitTopWithSpans(s, sep, 0).map((t) => t.text);
+}
+
+function splitWhitespaceTop(s: string): string[] {
+    return splitWhitespaceTopWithSpans(s, 0).map((t) => t.text);
+}
+
+function splitSuffixModifier(t: string): {base: string; op: '!' | '@' | '*' | '/'; tail: string} | null {
     let depth = 0;
     let splitIdx = -1;
-    let splitOp: '!' | '@' | '*' | null = null;
+    let splitOp: '!' | '@' | '*' | '/' | null = null;
     for (let i = 0; i < t.length; i++) {
         const ch = t[i];
         if (ch === '[' || ch === '<' || ch === '{' || ch === '(') depth++;
         else if (ch === ']' || ch === '>' || ch === '}' || ch === ')') depth--;
-        else if ((ch === '!' || ch === '@' || ch === '*') && depth === 0 && i > 0) {
+        else if ((ch === '!' || ch === '@' || ch === '*' || ch === '/') && depth === 0 && i > 0) {
             splitIdx = i;
             splitOp = ch;
         }
     }
     if (splitIdx < 0 || !splitOp) return null;
     const tail = t.slice(splitIdx + 1);
-    if (!tail || /[[\]<>()!@*/]/.test(tail)) return null;
+    if (!tail || /[[\]<>{}()!@*/?%^|]/.test(tail)) return null;
     return {base: t.slice(0, splitIdx), op: splitOp, tail};
 }
 
 function parseMini(src: string): MNode {
     const s = src.trim();
-    if (!s || BAILOUT_MINI_CHARS.test(s)) return {kind: 'raw', text: src};
+    if (!s) return {kind: 'raw', text: src};
     const commaParts = splitTop(s, ',');
     if (commaParts.length > 1) {
-        return {kind: 'stack', items: commaParts.map(parseMini)};
+        return {kind: 'stack', items: commaParts.map(parseMini), spaced: topCommasSpaced(s)};
     }
+    if (splitTop(s, '|').length > 1) return {kind: 'raw', text: s};
     const slots = splitWhitespaceTop(s);
     if (slots.length === 0) return {kind: 'raw', text: src};
     if (slots.length === 1) return parseSlot(slots[0]);
@@ -263,7 +377,8 @@ function parseMini(src: string): MNode {
 
 function parseSlot(tok: string): MNode {
     const t = tok.trim();
-    if (t === '~' || t === '-') return {kind: 'rest'};
+    if (t === '~') return {kind: 'rest', ch: '~'};
+    if (t === '-') return {kind: 'rest', ch: '-'};
     if (t === '_') return {kind: 'elongate'};
 
     const mod = splitSuffixModifier(t);
@@ -277,8 +392,10 @@ function parseSlot(tok: string): MNode {
                         : {kind: 'weight', base: parseSlot(mod.base), n};
                 }
             }
-        } else if (mod.op === '*' && /^\d+(?:\.\d+)?$/.test(mod.tail)) {
-            return {kind: 'fast', base: parseSlot(mod.base), n: mod.tail};
+        } else if ((mod.op === '*' || mod.op === '/') && /^\d+(?:\.\d+)?$/.test(mod.tail)) {
+            return mod.op === '*'
+                ? {kind: 'fast', base: parseSlot(mod.base), n: mod.tail}
+                : {kind: 'slow', base: parseSlot(mod.base), n: mod.tail};
         }
         return {kind: 'raw', text: t};
     }
@@ -288,7 +405,7 @@ function parseSlot(tok: string): MNode {
     }
     if (isWrapped(t, '<', '>')) {
         const inner = t.slice(1, -1);
-        if (splitTop(inner, ',').length > 1) return {kind: 'raw', text: t};
+        if (splitTop(inner, ',').length > 1 || splitTop(inner, '|').length > 1) return {kind: 'raw', text: t};
         const items = splitWhitespaceTop(inner);
         if (items.includes('..') || items.includes('.')) return {kind: 'raw', text: t};
         return {kind: 'alt', items: items.map(parseSlot)};
@@ -302,7 +419,7 @@ function emitMini(node: MNode, asSlot: boolean): string {
         case 'atom':
             return node.text;
         case 'rest':
-            return '~';
+            return node.ch;
         case 'elongate':
             return '_';
         case 'raw':
@@ -316,7 +433,8 @@ function emitMini(node: MNode, asSlot: boolean): string {
             return asSlot ? `[${body}]` : body;
         }
         case 'stack': {
-            const body = node.items.map((x) => emitMini(x, false)).join(', ');
+            const sep = node.spaced ? ', ' : ',';
+            const body = node.items.map((x) => emitMini(x, false)).join(sep);
             return asSlot ? `[${body}]` : body;
         }
         case 'weight':
@@ -325,11 +443,85 @@ function emitMini(node: MNode, asSlot: boolean): string {
             return `${emitMini(node.base, true)}!${node.n}`;
         case 'fast':
             return `${emitMini(node.base, true)}*${node.n}`;
+        case 'slow':
+            return `${emitMini(node.base, true)}/${node.n}`;
     }
 }
 
+function emitMiniPreservingLayout(node: MNode, original: string): string {
+    const single = emitMini(node, false);
+    if (!original.includes('\n') || single.length <= 96 || node.kind !== 'alt' || node.items.length <= 2) {
+        return single;
+    }
+
+    const lines = original.split(/\r?\n/);
+    const innerLine = lines.slice(1).find((l) => l.trim().length > 0 && l.trim() !== '>');
+    const innerIndent = innerLine ? innerLine.slice(0, innerLine.length - innerLine.trimStart().length) : '  ';
+    const lastLine = lines[lines.length - 1] ?? '';
+    const closeIndent = lastLine.trim().startsWith('>')
+        ? lastLine.slice(0, lastLine.length - lastLine.trimStart().length)
+        : '';
+    const trimmedStart = original.trimStart();
+    const leadingNl = trimmedStart.startsWith('<\n') || trimmedStart.startsWith('<\r\n');
+    const trailingNl = lastLine.trim() === '>';
+
+    const rendered = node.items.map((x) => emitMini(x, true));
+    const wrapped: string[] = [];
+    let cur = '';
+    let curCount = 0;
+    for (const tok of rendered) {
+        if (cur && (cur.length + 1 + tok.length > 96 || curCount >= 4)) {
+            wrapped.push(cur);
+            cur = '';
+            curCount = 0;
+        }
+        cur = cur ? `${cur} ${tok}` : tok;
+        curCount++;
+    }
+    if (cur) wrapped.push(cur);
+
+    let out = '<';
+    if (leadingNl) out += '\n';
+    for (let idx = 0; idx < wrapped.length; idx++) {
+        if (idx > 0) out += '\n';
+        if (leadingNl || idx > 0) out += innerIndent;
+        out += wrapped[idx];
+    }
+    if (trailingNl) out += `\n${closeIndent}`;
+    out += '>';
+    return out;
+}
+
 function nodesEqual(a: MNode, b: MNode): boolean {
-    return emitMini(a, true) === emitMini(b, true) && a.kind === b.kind;
+    if (a.kind !== b.kind) return false;
+    switch (a.kind) {
+        case 'atom':
+            return a.text === (b as typeof a).text;
+        case 'rest':
+            return true;
+        case 'elongate':
+            return true;
+        case 'raw':
+            return a.text === (b as typeof a).text;
+        case 'group':
+            return nodesEqual(a.inner, (b as typeof a).inner);
+        case 'alt':
+        case 'seq':
+        case 'stack': {
+            const bi = (b as typeof a).items;
+            return a.items.length === bi.length && a.items.every((x, i) => nodesEqual(x, bi[i]));
+        }
+        case 'weight':
+        case 'rep': {
+            const bb = b as typeof a;
+            return a.n === bb.n && nodesEqual(a.base, bb.base);
+        }
+        case 'fast':
+        case 'slow': {
+            const bb = b as typeof a;
+            return a.n === bb.n && nodesEqual(a.base, bb.base);
+        }
+    }
 }
 
 function exactPeriod(items: MNode[]): number {
@@ -348,107 +540,244 @@ function exactPeriod(items: MNode[]): number {
     return n;
 }
 
+function restCharOf(node: MNode): '~' | '-' | null {
+    if (node.kind === 'rest') return node.ch;
+    if (node.kind === 'weight' || node.kind === 'rep') return restCharOf(node.base);
+    return null;
+}
+
+function decomposeRestSlot(node: MNode): {ch: '~' | '-'; w: number; hadWeight: boolean; hadRep: boolean} | null {
+    if (node.kind === 'rest') return {ch: node.ch, w: 1, hadWeight: false, hadRep: false};
+    if (node.kind === 'weight') {
+        if (node.base.kind === 'rest') return {ch: node.base.ch, w: node.n, hadWeight: true, hadRep: false};
+        if (node.base.kind === 'rep' && node.base.base.kind === 'rest') {
+            return {ch: node.base.base.ch, w: node.base.n * node.n, hadWeight: true, hadRep: true};
+        }
+    }
+    if (node.kind === 'rep' && node.base.kind === 'rest') {
+        return {ch: node.base.ch, w: node.n, hadWeight: false, hadRep: true};
+    }
+    return null;
+}
+
+function decomposeRepeatSlot(node: MNode): {base: MNode; reps: number; w: number} | null {
+    if (!isDeterministic(node) || node.kind === 'elongate') return null;
+    if (node.kind === 'weight') {
+        if (node.base.kind === 'rep') return {base: node.base.base, reps: node.base.n, w: node.n};
+        if (node.base.kind === 'weight') return null;
+        return {base: node.base, reps: 1, w: node.n};
+    }
+    if (node.kind === 'rep') {
+        if (node.base.kind === 'weight' || node.base.kind === 'rep') return null;
+        return {base: node.base, reps: node.n, w: 1};
+    }
+    return {base: node, reps: 1, w: 1};
+}
+
 function unwrapForContext(node: MNode, inSlot: boolean): MNode {
     return node.kind === 'group' && !inSlot ? node.inner : node;
 }
 
-function simplifyAltItem(node: MNode, opts: SimplifyOptions, numericCtx: boolean): MNode {
+function simplifyAltItem(node: MNode, opts: SimplifyOptions, numericCtx: boolean, hits: RuleHits): MNode {
     if (node.kind === 'group') {
-        const simplified = simplifyNode(node.inner, opts, numericCtx, true);
+        const simplified = simplifyNode(node.inner, opts, numericCtx, true, hits);
         if (
             opts.repeats &&
             (simplified.kind === 'atom' ||
                 simplified.kind === 'rest' ||
                 simplified.kind === 'alt' ||
                 simplified.kind === 'fast' ||
+                simplified.kind === 'slow' ||
+                simplified.kind === 'weight' ||
                 simplified.kind === 'group')
         ) {
+            hits.repeats = true;
             return simplified;
         }
         return {kind: 'group', inner: simplified};
     }
-    return simplifyNode(node, opts, numericCtx, true);
+    return simplifyNode(node, opts, numericCtx, true, hits);
 }
 
-function simplifyNode(node: MNode, opts: SimplifyOptions, numericCtx: boolean, inSlot: boolean): MNode {
+function simplifyNode(
+    node: MNode,
+    opts: SimplifyOptions,
+    numericCtx: boolean,
+    inSlot: boolean,
+    hits: RuleHits,
+): MNode {
     switch (node.kind) {
         case 'stack':
-            return {kind: 'stack', items: node.items.map((x) => simplifyNode(x, opts, numericCtx, false))};
+            return {
+                kind: 'stack',
+                items: node.items.map((x) => simplifyNode(x, opts, numericCtx, false, hits)),
+                spaced: node.spaced,
+            };
         case 'weight': {
-            const base = simplifyNode(node.base, opts, numericCtx, true);
-            return opts.repeats && node.n === 1 ? base : {kind: 'weight', base, n: node.n};
+            const base = simplifyNode(node.base, opts, numericCtx, true, hits);
+            if (opts.repeats && node.n === 1) {
+                hits.repeats = true;
+                return base;
+            }
+            return {kind: 'weight', base, n: node.n};
         }
         case 'rep': {
-            const base = simplifyNode(node.base, opts, numericCtx, true);
-            return opts.repeats && node.n === 1 ? base : {kind: 'rep', base, n: node.n};
+            const base = simplifyNode(node.base, opts, numericCtx, true, hits);
+            if (opts.repeats && node.n === 1) {
+                hits.repeats = true;
+                return base;
+            }
+            return {kind: 'rep', base, n: node.n};
         }
         case 'fast': {
-            const base = simplifyNode(node.base, opts, numericCtx, true);
-            return opts.repeats && node.n === '1' ? base : {kind: 'fast', base, n: node.n};
+            const base = simplifyNode(node.base, opts, numericCtx, true, hits);
+            if (opts.repeats && node.n === '1') {
+                hits.repeats = true;
+                return base;
+            }
+            if (opts.repeats && base.kind === 'fast' && /^\d+$/.test(base.n) && /^\d+$/.test(node.n)) {
+                const a = Number(base.n);
+                const c = Number(node.n);
+                if (a >= 1 && c >= 1) {
+                    hits.repeats = true;
+                    return {kind: 'fast', base: base.base, n: String(a * c)};
+                }
+            }
+            return {kind: 'fast', base, n: node.n};
+        }
+        case 'slow': {
+            const base = simplifyNode(node.base, opts, numericCtx, true, hits);
+            if (opts.repeats && node.n === '1') {
+                hits.repeats = true;
+                return base;
+            }
+            return {kind: 'slow', base, n: node.n};
         }
         case 'group': {
-            const inner = simplifyNode(node.inner, opts, numericCtx, false);
+            const inner = simplifyNode(node.inner, opts, numericCtx, false, hits);
             if (
                 opts.repeats &&
                 (inner.kind === 'group' ||
                     inner.kind === 'atom' ||
                     inner.kind === 'rest' ||
                     inner.kind === 'alt' ||
-                    inner.kind === 'fast')
+                    inner.kind === 'fast' ||
+                    inner.kind === 'slow' ||
+                    inner.kind === 'weight')
             ) {
+                hits.repeats = true;
                 return inner;
             }
-            if (!inSlot && opts.repeats && (inner.kind === 'seq' || inner.kind === 'stack')) {
+            if (!inSlot && opts.repeats && inner.kind === 'seq') {
+                hits.repeats = true;
                 return inner;
             }
             return {kind: 'group', inner};
         }
         case 'alt': {
-            let items = node.items.map((x) => simplifyAltItem(x, opts, numericCtx));
+            let items = node.items.map((x) => simplifyAltItem(x, opts, numericCtx, hits));
             if (items.length === 0) return {kind: 'alt', items};
             if (opts.repeats && items.length === 1) {
+                hits.repeats = true;
                 return unwrapForContext(items[0], inSlot);
             }
             if (opts.slowcat) {
-                const p = exactPeriod(items);
-                items = items.slice(0, p);
-                if (items.length === 1) {
-                    return unwrapForContext(items[0], inSlot);
+                if (items.every(isDeterministic)) {
+                    const p = exactPeriod(items);
+                    if (p < items.length) {
+                        hits.slowcat = true;
+                        items = items.slice(0, p);
+                        if (items.length === 1) {
+                            return unwrapForContext(items[0], inSlot);
+                        }
+                    }
                 }
                 const rle: MNode[] = [];
                 let i = 0;
                 while (i < items.length) {
-                    let j = i + 1;
-                    while (j < items.length && nodesEqual(items[j], items[i])) j++;
-                    const count = j - i;
-                    if (count >= 2 && items[i].kind !== 'rep' && items[i].kind !== 'weight') {
-                        const singleStr = emitMini(items[i], true);
-                        const expandedLen = singleStr.length * count + (count - 1);
-                        const repNode: MNode = {kind: 'rep', base: items[i], n: count};
-                        if (emitMini(repNode, true).length < expandedLen) {
-                            rle.push(repNode);
-                            i = j;
-                            continue;
+                    const r0 = decomposeRestSlot(items[i]);
+                    if (r0) {
+                        let j = i + 1;
+                        let totalW = r0.w;
+                        let hadWeight = r0.hadWeight;
+                        while (j < items.length) {
+                            const rj = decomposeRestSlot(items[j]);
+                            if (!rj) break;
+                            totalW += rj.w;
+                            hadWeight = hadWeight || rj.hadWeight;
+                            j++;
                         }
+                        if (j - i >= 2) {
+                            const expandedLen =
+                                items.slice(i, j).reduce((acc, x) => acc + emitMini(x, true).length, 0) + (j - i - 1);
+                            const cand: MNode = hadWeight
+                                ? {kind: 'weight', base: {kind: 'rest', ch: r0.ch}, n: totalW}
+                                : {kind: 'rep', base: {kind: 'rest', ch: r0.ch}, n: totalW};
+                            if (emitMini(cand, true).length < expandedLen) {
+                                hits.slowcat = true;
+                                rle.push(cand);
+                                i = j;
+                                continue;
+                            }
+                        }
+                        for (let k = i; k < j; k++) rle.push(items[k]);
+                        i = j;
+                        continue;
                     }
-                    for (let k = i; k < j; k++) rle.push(items[k]);
-                    i = j;
+
+                    const d0 = decomposeRepeatSlot(items[i]);
+                    if (d0) {
+                        let j = i + 1;
+                        let totalReps = d0.reps;
+                        while (j < items.length) {
+                            const dj = decomposeRepeatSlot(items[j]);
+                            if (!dj || !nodesEqual(dj.base, d0.base) || dj.w !== d0.w) break;
+                            totalReps += dj.reps;
+                            j++;
+                        }
+                        if (j - i >= 2) {
+                            const expandedLen =
+                                items.slice(i, j).reduce((acc, x) => acc + emitMini(x, true).length, 0) + (j - i - 1);
+                            const cand: MNode =
+                                d0.w === 1
+                                    ? {kind: 'rep', base: d0.base, n: totalReps}
+                                    : {kind: 'weight', base: {kind: 'rep', base: d0.base, n: totalReps}, n: d0.w};
+                            if (emitMini(cand, true).length < expandedLen) {
+                                hits.slowcat = true;
+                                rle.push(cand);
+                                i = j;
+                                continue;
+                            }
+                        }
+                        for (let k = i; k < j; k++) rle.push(items[k]);
+                        i = j;
+                        continue;
+                    }
+
+                    rle.push(items[i]);
+                    i++;
                 }
                 items = rle;
             }
             return {kind: 'alt', items};
         }
         case 'seq':
-            return simplifySeq(node.items, opts, numericCtx, inSlot);
+            return simplifySeq(node.items, opts, numericCtx, inSlot, hits);
         default:
             return node;
     }
 }
 
-function simplifySeq(rawItems: MNode[], opts: SimplifyOptions, numericCtx: boolean, inSlot: boolean): MNode {
-    let items = rawItems.map((x) => simplifyAltItem(x, opts, numericCtx));
+function simplifySeq(
+    rawItems: MNode[],
+    opts: SimplifyOptions,
+    numericCtx: boolean,
+    inSlot: boolean,
+    hits: RuleHits,
+): MNode {
+    let items = rawItems.map((x) => simplifyAltItem(x, opts, numericCtx, hits));
 
-    // 1. Fold `x _ _` (>= 2 underscores) -> `x@3`.
+    // 1. Fold `x _ _` (>= 2 underscores) -> `x@3`, and `x@N _` (>= 1 underscore) -> `x@(N+1)`.
     if (opts.repeats && items.some((x) => x.kind === 'elongate')) {
         const folded: MNode[] = [];
         let i = 0;
@@ -457,10 +786,12 @@ function simplifySeq(rawItems: MNode[], opts: SimplifyOptions, numericCtx: boole
                 let j = i + 1;
                 while (j < items.length && items[j].kind === 'elongate') j++;
                 const underscores = j - (i + 1);
-                if (underscores >= 2) {
+                const alreadyWeighted = items[i].kind === 'weight';
+                if (underscores >= 2 || (alreadyWeighted && underscores >= 1)) {
                     const cur = items[i];
                     const base = cur.kind === 'weight' ? cur.base : cur;
                     const baseW = cur.kind === 'weight' ? cur.n : 1;
+                    hits.repeats = true;
                     folded.push({kind: 'weight', base, n: baseW + underscores});
                     i = j;
                     continue;
@@ -472,7 +803,30 @@ function simplifySeq(rawItems: MNode[], opts: SimplifyOptions, numericCtx: boole
         items = folded;
     }
 
-    // 2. Contiguous integer range: `0 1 2 3 4 5 6 7` -> `0 .. 7` in numeric contexts.
+    // 2. Common-divisor weight reduction: `[a@4 b@4 c@4]` -> `[a b c]`.
+    if (
+        opts.repeats &&
+        items.length >= 2 &&
+        !items.some((x) => x.kind === 'elongate') &&
+        items.some((x) => x.kind === 'weight' && x.n > 1)
+    ) {
+        let g = 0;
+        for (const it of items) {
+            const w = it.kind === 'weight' ? it.n : 1;
+            g = gcd(g, w);
+            if (g === 1) break;
+        }
+        if (g > 1) {
+            hits.repeats = true;
+            items = items.map((it) => {
+                if (it.kind !== 'weight') return it;
+                const nw = it.n / g;
+                return nw <= 1 ? it.base : {kind: 'weight', base: it.base, n: nw};
+            });
+        }
+    }
+
+    // 3. Contiguous integer range: `0 1 2 3 4 5 6 7` -> `0 .. 7` in numeric contexts.
     if (opts.ranges && numericCtx && items.length >= 4) {
         const nums: number[] = [];
         let allInts = true;
@@ -491,13 +845,14 @@ function simplifySeq(rawItems: MNode[], opts: SimplifyOptions, numericCtx: boole
                 if (nums[i] - nums[i - 1] !== step) linear = false;
             }
             if (linear) {
+                hits.range = true;
                 const rangeNode: MNode = {kind: 'raw', text: `${nums[0]} .. ${nums[nums.length - 1]}`};
                 return inSlot ? {kind: 'group', inner: rangeNode} : rangeNode;
             }
         }
     }
 
-    // 3. Euclidean rhythm folding (opt-in): single atom + rests over 5..=16 steps.
+    // 4. Euclidean rhythm folding (opt-in): single atom + rests over 5..=16 steps.
     if (opts.euclid && items.length >= 5 && items.length <= 16) {
         let atom: string | null = null;
         const mask: boolean[] = [];
@@ -520,33 +875,135 @@ function simplifySeq(rawItems: MNode[], opts: SimplifyOptions, numericCtx: boole
         if (valid && atom !== null) {
             const m = matchEuclid(mask);
             if (m) {
+                hits.euclid = true;
                 const text = m.rot === 0 ? `${atom}(${m.pulses},${m.steps})` : `${atom}(${m.pulses},${m.steps},${m.rot})`;
                 return {kind: 'raw', text};
             }
         }
     }
 
-    // 4. Whole-sequence uniform repeat: `bd bd bd bd` -> `bd*4` (`~ ~ ~ ~` -> `~`).
-    if (opts.repeats && items.length >= 2 && items.every((x) => nodesEqual(x, items[0]))) {
-        if (items[0].kind === 'rest') return {kind: 'rest'};
-        if (items[0].kind === 'atom') return {kind: 'fast', base: items[0], n: String(items.length)};
+    // 5. Whole-sequence exact period folding (BEFORE RLE so boundary rests keep symmetry).
+    if (
+        opts.repeats &&
+        items.length >= 2 &&
+        !items.some((x) => x.kind === 'elongate') &&
+        items.every(isCycleInvariant)
+    ) {
+        const p = exactPeriod(items);
+        if (p === 1) {
+            const reps = items.length;
+            const rc = restCharOf(items[0]);
+            if (rc !== null) {
+                hits.repeats = true;
+                return {kind: 'rest', ch: rc};
+            }
+            const unit = items[0].kind === 'weight' ? items[0].base : items[0];
+            if (unit.kind === 'fast' && /^\d+$/.test(unit.n)) {
+                const ki = Number(unit.n);
+                if (ki >= 1) {
+                    hits.repeats = true;
+                    return {kind: 'fast', base: unit.base, n: String(ki * reps)};
+                }
+            }
+            if (unit.kind === 'atom' || unit.kind === 'group' || unit.kind === 'raw') {
+                hits.repeats = true;
+                return {kind: 'fast', base: unit, n: String(reps)};
+            }
+        } else if (p < items.length) {
+            const reps = items.length / p;
+            const subHits = emptyHits();
+            const periodNode = simplifySeq(items.slice(0, p), opts, numericCtx, true, subHits);
+            const cand: MNode = {kind: 'fast', base: periodNode, n: String(reps)};
+            const curLen = items.reduce((acc, x) => acc + emitMini(x, true).length, 0) + (items.length - 1);
+            if (emitMini(cand, inSlot).length < curLen) {
+                hits.repeats = true;
+                hits.euclid = hits.euclid || subHits.euclid;
+                hits.range = hits.range || subHits.range;
+                return cand;
+            }
+        }
     }
 
-    // 5. Consecutive slot runs (>= 3 identical items): `c4 c4 c4 g4` -> `c4!3 g4`.
-    if (opts.repeats && items.length >= 3) {
+    // 6. Adjacent rest consolidation & consecutive slot runs.
+    if (opts.repeats && items.length >= 2) {
         const out: MNode[] = [];
         let i = 0;
         while (i < items.length) {
-            let j = i + 1;
-            while (j < items.length && nodesEqual(items[j], items[i])) j++;
-            const run = j - i;
-            const kind = items[i].kind;
-            if (run >= 3 && kind !== 'elongate' && kind !== 'rep' && kind !== 'weight' && kind !== 'raw') {
-                out.push({kind: 'rep', base: items[i], n: run});
-            } else {
+            const r0 = decomposeRestSlot(items[i]);
+            if (r0) {
+                let j = i + 1;
+                let totalW = r0.w;
+                let hadWeight = r0.hadWeight;
+                while (j < items.length) {
+                    const rj = decomposeRestSlot(items[j]);
+                    if (!rj) break;
+                    totalW += rj.w;
+                    hadWeight = hadWeight || rj.hadWeight;
+                    j++;
+                }
+                if (j - i >= 2) {
+                    const expandedLen =
+                        items.slice(i, j).reduce((acc, x) => acc + emitMini(x, true).length, 0) + (j - i - 1);
+                    if (hadWeight) {
+                        const cand: MNode = {kind: 'weight', base: {kind: 'rest', ch: r0.ch}, n: totalW};
+                        if (emitMini(cand, true).length < expandedLen) {
+                            hits.repeats = true;
+                            out.push(cand);
+                            i = j;
+                            continue;
+                        }
+                    } else if (totalW >= 3) {
+                        hits.repeats = true;
+                        out.push({kind: 'rep', base: {kind: 'rest', ch: r0.ch}, n: totalW});
+                        i = j;
+                        continue;
+                    }
+                }
                 for (let k = i; k < j; k++) out.push(items[k]);
+                i = j;
+                continue;
             }
-            i = j;
+
+            const d0 = decomposeRepeatSlot(items[i]);
+            if (d0) {
+                let j = i + 1;
+                let totalReps = d0.reps;
+                while (j < items.length) {
+                    const dj = decomposeRepeatSlot(items[j]);
+                    if (!dj || !nodesEqual(dj.base, d0.base) || dj.w !== d0.w) break;
+                    totalReps += dj.reps;
+                    j++;
+                }
+                if (j - i >= 2) {
+                    const expandedLen =
+                        items.slice(i, j).reduce((acc, x) => acc + emitMini(x, true).length, 0) + (j - i - 1);
+                    const cand: MNode =
+                        d0.w === 1
+                            ? {kind: 'rep', base: d0.base, n: totalReps}
+                            : {kind: 'weight', base: {kind: 'rep', base: d0.base, n: totalReps}, n: d0.w};
+                    const candLen = emitMini(cand, true).length;
+                    const shouldFold =
+                        d0.w === 1
+                            ? totalReps >= 3 ||
+                              (totalReps === 2 &&
+                                  d0.base.kind !== 'atom' &&
+                                  d0.base.kind !== 'rest' &&
+                                  candLen < expandedLen)
+                            : totalReps >= 3 || (totalReps === 2 && expandedLen >= candLen + 3);
+                    if (shouldFold) {
+                        hits.repeats = true;
+                        out.push(cand);
+                        i = j;
+                        continue;
+                    }
+                }
+                for (let k = i; k < j; k++) out.push(items[k]);
+                i = j;
+                continue;
+            }
+
+            out.push(items[i]);
+            i++;
         }
         items = out;
     }
@@ -555,13 +1012,30 @@ function simplifySeq(rawItems: MNode[], opts: SimplifyOptions, numericCtx: boole
     return inSlot ? {kind: 'group', inner: {kind: 'seq', items}} : {kind: 'seq', items};
 }
 
-export function simplifyMini(src: string, opts: SimplifyOptions, numericCtx = false): string | null {
+function compactLen(s: string): number {
+    const toks = s.trim().split(/\s+/).filter(Boolean);
+    return toks.reduce((acc, t) => acc + t.length, 0) + Math.max(0, toks.length - 1);
+}
+
+function simplifyMiniWithRule(
+    src: string,
+    opts: SimplifyOptions,
+    numericCtx = false,
+): {after: string; rule: SimplifyRuleId} | null {
     if (!opts.repeats && !opts.slowcat && !opts.ranges && !opts.euclid) return null;
     const parsed = parseMini(src);
     if (parsed.kind === 'raw') return null;
-    const simplified = simplifyNode(parsed, opts, numericCtx, false);
-    const out = emitMini(simplified, false);
-    return out !== src.trim() && out.length <= src.trim().length ? out : null;
+    const hits = emptyHits();
+    const simplified = simplifyNode(parsed, opts, numericCtx, false, hits);
+    if (!anyHit(hits)) return null;
+    const out = emitMiniPreservingLayout(simplified, src);
+    const trimmed = src.trim();
+    if (out === trimmed || compactLen(out) > compactLen(trimmed)) return null;
+    return {after: out, rule: primaryRule(hits)};
+}
+
+export function simplifyMini(src: string, opts: SimplifyOptions, numericCtx = false): string | null {
+    return simplifyMiniWithRule(src, opts, numericCtx)?.after ?? null;
 }
 
 // ---------------------------------------------------------------------------
@@ -569,7 +1043,443 @@ export function simplifyMini(src: string, opts: SimplifyOptions, numericCtx = fa
 // ---------------------------------------------------------------------------
 
 const NUMERIC_CALLEES = new Set(['n', 'arp', 'struct', 'mask']);
-const SKIP_MINI_CALLEES = new Set(['bank', 'scale', 'adsr', 'orbit', 'ir']);
+const SKIP_MINI_CALLEES = new Set([
+    'bank',
+    'scale',
+    'adsr',
+    'orbit',
+    'ir',
+    'dict',
+    'dictionary',
+    'voicings',
+    'unit',
+    'setbpm',
+    'setcpm',
+    'log',
+]);
+
+const PICK_SELECTORS = [
+    '.pickRestart(',
+    '.pick(',
+    '.pickmod(',
+    '.pickmodRestart(',
+    '.pickReset(',
+    '.pickmodReset(',
+    '.pickOut(',
+    '.pickmodOut(',
+    '.pickF(',
+    '.pickmodF(',
+    '.inhabit(',
+    '.inhabitmod(',
+];
+
+function frontmatterEnd(code: string): number {
+    if (!code.startsWith('---\n') && !code.startsWith('---\r\n')) return 0;
+    let pos = code.startsWith('---\r\n') ? 5 : 4;
+    while (pos < code.length) {
+        const nl = code.indexOf('\n', pos);
+        const lineEnd = nl === -1 ? code.length : nl + 1;
+        if (code.slice(pos, lineEnd).trim() === '---') return lineEnd;
+        pos = lineEnd;
+    }
+    return 0;
+}
+
+interface ScannedString {
+    quoteStart: number;
+    innerFrom: number;
+    innerTo: number;
+    quoteEnd: number;
+    text: string;
+}
+
+/**
+ * Scan `"…"`, `'…'`, and non-interpolated `` `…` `` literals (single- or multi-line),
+ * skipping YAML frontmatter and `//` / `/* … *\/` comments.
+ * Works even on Strudel multiline `"…"` strings where `@lezer/javascript` emits error nodes.
+ */
+function scanMiniStrings(code: string): ScannedString[] {
+    const out: ScannedString[] = [];
+    let i = frontmatterEnd(code);
+    const n = code.length;
+    while (i < n) {
+        const ch = code[i];
+        if (ch === '/' && i + 1 < n && code[i + 1] === '/') {
+            i += 2;
+            while (i < n && code[i] !== '\n') i++;
+            continue;
+        }
+        if (ch === '/' && i + 1 < n && code[i + 1] === '*') {
+            i += 2;
+            while (i + 1 < n && !(code[i] === '*' && code[i + 1] === '/')) i++;
+            i = Math.min(n, i + 2);
+            continue;
+        }
+        if (ch === '"' || ch === "'" || ch === '`') {
+            const q = ch;
+            const quoteStart = i;
+            const innerFrom = i + 1;
+            i++;
+            let hasEscape = false;
+            let hasInterp = false;
+            while (i < n && code[i] !== q) {
+                if (code[i] === '\\') {
+                    hasEscape = true;
+                    i += 2;
+                    continue;
+                }
+                if (q === '`' && code[i] === '$' && i + 1 < n && code[i + 1] === '{') {
+                    hasInterp = true;
+                }
+                i++;
+            }
+            if (i < n && code[i] === q) {
+                if (!hasEscape && !hasInterp) {
+                    out.push({
+                        quoteStart,
+                        innerFrom,
+                        innerTo: i,
+                        quoteEnd: i + 1,
+                        text: code.slice(innerFrom, i),
+                    });
+                }
+                i++;
+                continue;
+            }
+            break;
+        }
+        i++;
+    }
+    return out;
+}
+
+function enclosingCallName(code: string, quoteStart: number): string | null {
+    const before = code.slice(0, quoteStart).trimEnd();
+    if (!before.endsWith('(')) return null;
+    const head = before.slice(0, -1).trimEnd();
+    const m = /([A-Za-z_]\w*)$/.exec(head);
+    return m ? m[1] : null;
+}
+
+function isPickSelector(code: string, quoteEnd: number): boolean {
+    const tail = code.slice(quoteEnd, Math.min(code.length, quoteEnd + 80));
+    return PICK_SELECTORS.some((m) => tail.includes(m));
+}
+
+function isObjectKey(code: string, quoteEnd: number): boolean {
+    return code.slice(quoteEnd).trimStart().startsWith(':');
+}
+
+/**
+ * Produce a concise single-line `(before, after)` preview pair focused on the
+ * region that actually changed, so long edits never display identical prefixes.
+ */
+export function focusedDiffPreview(
+    before: string,
+    after: string,
+    maxChars = 56,
+): {before: string; after: string} {
+    const flatB = before.trim().split(/\s+/).join(' ');
+    const flatA = after.trim().split(/\s+/).join(' ');
+    if (flatB.length <= maxChars && flatA.length <= maxChars) {
+        return {before: flatB, after: flatA};
+    }
+
+    // Find common prefix/suffix lengths on the flattened strings.
+    let pre = 0;
+    const minLen = Math.min(flatB.length, flatA.length);
+    while (pre < minLen && flatB[pre] === flatA[pre]) pre++;
+    // Back up prefix to a space boundary for readability.
+    if (pre > 0 && pre < minLen) {
+        const sp = flatB.lastIndexOf(' ', pre - 1);
+        pre = sp >= 0 ? sp + 1 : 0;
+    }
+
+    let suf = 0;
+    while (
+        suf < flatB.length - pre &&
+        suf < flatA.length - pre &&
+        flatB[flatB.length - 1 - suf] === flatA[flatA.length - 1 - suf]
+    ) {
+        suf++;
+    }
+    if (suf > 0) {
+        const sp = flatB.indexOf(' ', flatB.length - suf);
+        suf = sp >= 0 ? flatB.length - sp : 0;
+    }
+
+    const sliceFocused = (flat: string): string => {
+        const midStart = pre;
+        const midEnd = Math.max(midStart, flat.length - suf);
+        let seg = flat.slice(midStart, midEnd).trim();
+        const leadEllipsis = midStart > 0 ? '…' : '';
+        const trailEllipsis = midEnd < flat.length ? '…' : '';
+        const budget = Math.max(12, maxChars - leadEllipsis.length - trailEllipsis.length);
+        if (seg.length > budget) {
+            seg = `${seg.slice(0, budget - 1)}…`;
+            return `${leadEllipsis}${seg}`;
+        }
+        return `${leadEllipsis}${seg}${trailEllipsis}`;
+    };
+
+    return {before: sliceFocused(flatB), after: sliceFocused(flatA)};
+}
+
+/**
+ * Find the matching closing bracket index for `s[0] === open`, or -1.
+ */
+function matchingCloseIndex(s: string, open: string, close: string): number {
+    if (!s.startsWith(open)) return -1;
+    let depth = 0;
+    for (let i = 0; i < s.length; i++) {
+        if (s[i] === open) depth++;
+        else if (s[i] === close) {
+            depth--;
+            if (depth === 0) return i;
+        }
+    }
+    return -1;
+}
+
+/**
+ * Narrow a single-bar or single-sequence edit `(from..to, before -> after)` down
+ * to the exact changed token span by stripping identical outer `[…]` wrappers and
+ * matching leading/trailing top-level tokens.
+ */
+function narrowDiffSpan(
+    baseFrom: number,
+    before: string,
+    after: string,
+    rule: SimplifyRuleId,
+): {from: number; to: number; before: string; after: string} {
+    const fallback = {from: baseFrom, to: baseFrom + before.length, before, after};
+    if (rule === 'range' || rule === 'euclid' || after.includes(' .. ')) return fallback;
+
+    let bFrom = baseFrom;
+    let b = before;
+    let a = after;
+
+    // Peel identical balanced `[…]suffix` wrappers (e.g. `[… G#6@2 G#6@2 …]@2`).
+    for (let guard = 0; guard < 4; guard++) {
+        const bClose = matchingCloseIndex(b, '[', ']');
+        const aClose = matchingCloseIndex(a, '[', ']');
+        if (bClose <= 1 || aClose <= 1) break;
+        const bTail = b.slice(bClose);
+        const aTail = a.slice(aClose);
+        if (bTail !== aTail) break;
+        bFrom += 1;
+        b = b.slice(1, bClose);
+        a = a.slice(1, aClose);
+    }
+
+    const bToks = splitWhitespaceTopWithSpans(b, bFrom);
+    const aToks = splitWhitespaceTopWithSpans(a, 0);
+    if (bToks.length < 2 || aToks.length < 1) {
+        return b === before ? fallback : {from: bFrom, to: bFrom + b.length, before: b, after: a};
+    }
+
+    let pre = 0;
+    while (pre < bToks.length && pre < aToks.length && bToks[pre].text === aToks[pre].text) {
+        pre++;
+    }
+    let bEnd = bToks.length - 1;
+    let aEnd = aToks.length - 1;
+    while (bEnd >= pre && aEnd >= pre && bToks[bEnd].text === aToks[aEnd].text) {
+        bEnd--;
+        aEnd--;
+    }
+
+    if (pre > bEnd || pre > aEnd) return fallback;
+    if (pre === 0 && bEnd === bToks.length - 1) {
+        return b === before ? fallback : {from: bFrom, to: bFrom + b.length, before: b, after: a};
+    }
+
+    const newFrom = bToks[pre].from;
+    const newTo = bToks[bEnd].to;
+    const newBefore = b.slice(newFrom - bFrom, newTo - bFrom);
+    const newAfter = a.slice(aToks[pre].from, aToks[aEnd].to);
+    if (!newBefore || newBefore === newAfter) return fallback;
+    return {from: newFrom, to: newTo, before: newBefore, after: newAfter};
+}
+
+function makeMiniEdit(
+    rule: SimplifyRuleId,
+    from: number,
+    to: number,
+    before: string,
+    after: string,
+): SimplifyEdit {
+    const prev = focusedDiffPreview(before, after, 56);
+    return {
+        rule,
+        from,
+        to,
+        before,
+        after,
+        summary: `"${prev.before}" → "${prev.after}"`,
+    };
+}
+
+/**
+ * Emit pinpoint inline edits for a mini-notation literal:
+ * - For `<…>` slowcats whose outer period does NOT collapse, emit per-bar and
+ *   per-bar-run sub-span edits so multiline formatting is preserved and live
+ *   squiggles underline only the exact changed bars/tokens.
+ * - For multi-voice `,` stacks (when long or multiline), emit per-voice sub-span edits.
+ * - Otherwise emit one narrowed edit for the string.
+ */
+function collectMiniEdits(
+    inner: string,
+    innerFrom: number,
+    opts: SimplifyOptions,
+    numericCtx: boolean,
+    out: SimplifyEdit[],
+): void {
+    const leadWs = inner.length - inner.trimStart().length;
+    const trimmed = inner.trim();
+    if (!trimmed) return;
+    const trimFrom = innerFrom + leadWs;
+
+    // 1. Multi-voice `,` stack: emit per-voice inline edits when long or multiline.
+    const commaSpans = splitTopWithSpans(trimmed, ',', trimFrom);
+    if (commaSpans.length > 1) {
+        if (inner.includes('\n') || trimmed.length > 64) {
+            for (const voice of commaSpans) {
+                if (!voice.text) continue;
+                collectMiniEdits(voice.text, voice.from, opts, numericCtx, out);
+            }
+            return;
+        }
+    }
+
+    // 2. Outer `<…>` slowcat: check if outer period collapses; if not, emit bar/run sub-spans!
+    if (commaSpans.length === 1 && isWrapped(trimmed, '<', '>')) {
+        const altBody = trimmed.slice(1, -1);
+        if (splitTop(altBody, ',').length === 1 && splitTop(altBody, '|').length === 1) {
+            const itemSpans = splitWhitespaceTopWithSpans(altBody, trimFrom + 1);
+            if (itemSpans.length >= 2 && !itemSpans.some((t) => t.text === '..' || t.text === '.')) {
+                const simItems: MNode[] = [];
+                const itemHits: RuleHits[] = [];
+                for (const sp of itemSpans) {
+                    const h = emptyHits();
+                    simItems.push(simplifyAltItem(parseSlot(sp.text), opts, numericCtx, h));
+                    itemHits.push(h);
+                }
+
+                // If whole `<…>` collapses via period folding, emit one whole-`<…>` edit.
+                const outerCollapses =
+                    opts.slowcat && simItems.every(isDeterministic) && exactPeriod(simItems) < simItems.length;
+                if (!outerCollapses) {
+                    let i = 0;
+                    while (i < simItems.length) {
+                        // A. Consecutive rest bars in `<…>` (`- - - -` -> `-!4`, `[~@32] [~@32]` -> `~@64`).
+                        if (opts.slowcat) {
+                            const r0 = decomposeRestSlot(simItems[i]);
+                            if (r0) {
+                                let j = i + 1;
+                                let totalW = r0.w;
+                                let hadWeight = r0.hadWeight;
+                                while (j < simItems.length) {
+                                    const rj = decomposeRestSlot(simItems[j]);
+                                    if (!rj) break;
+                                    totalW += rj.w;
+                                    hadWeight = hadWeight || rj.hadWeight;
+                                    j++;
+                                }
+                                if (j - i >= 2) {
+                                    const expandedLen =
+                                        simItems
+                                            .slice(i, j)
+                                            .reduce((acc, x) => acc + emitMini(x, true).length, 0) +
+                                        (j - i - 1);
+                                    const cand: MNode = hadWeight
+                                        ? {kind: 'weight', base: {kind: 'rest', ch: r0.ch}, n: totalW}
+                                        : {kind: 'rep', base: {kind: 'rest', ch: r0.ch}, n: totalW};
+                                    const afterStr = emitMini(cand, true);
+                                    if (afterStr.length < expandedLen) {
+                                        const from = itemSpans[i].from;
+                                        const to = itemSpans[j - 1].to;
+                                        const beforeStr = inner.slice(from - innerFrom, to - innerFrom);
+                                        if (beforeStr !== afterStr) {
+                                            out.push(makeMiniEdit('slowcat', from, to, beforeStr, afterStr));
+                                        }
+                                        i = j;
+                                        continue;
+                                    }
+                                }
+                            }
+
+                            // B. Consecutive identical deterministic bars in `<…>` (`[x] [x]` -> `[x]!2`, `x@w x@w` -> `x!2@w`).
+                            const d0 = decomposeRepeatSlot(simItems[i]);
+                            if (d0 && !decomposeRestSlot(simItems[i])) {
+                                let j = i + 1;
+                                let totalReps = d0.reps;
+                                while (j < simItems.length) {
+                                    const dj = decomposeRepeatSlot(simItems[j]);
+                                    if (!dj || !nodesEqual(dj.base, d0.base) || dj.w !== d0.w) break;
+                                    totalReps += dj.reps;
+                                    j++;
+                                }
+                                if (j - i >= 2) {
+                                    const expandedLen =
+                                        simItems
+                                            .slice(i, j)
+                                            .reduce((acc, x) => acc + emitMini(x, true).length, 0) +
+                                        (j - i - 1);
+                                    const cand: MNode =
+                                        d0.w === 1
+                                            ? {kind: 'rep', base: d0.base, n: totalReps}
+                                            : {
+                                                  kind: 'weight',
+                                                  base: {kind: 'rep', base: d0.base, n: totalReps},
+                                                  n: d0.w,
+                                              };
+                                    const afterStr = emitMini(cand, true);
+                                    if (afterStr.length < expandedLen) {
+                                        const from = itemSpans[i].from;
+                                        const to = itemSpans[j - 1].to;
+                                        const beforeStr = inner.slice(from - innerFrom, to - innerFrom);
+                                        if (beforeStr !== afterStr) {
+                                            out.push(makeMiniEdit('slowcat', from, to, beforeStr, afterStr));
+                                        }
+                                        i = j;
+                                        continue;
+                                    }
+                                }
+                            }
+                        }
+
+                        // C. Single bar simplified internally.
+                        if (anyHit(itemHits[i])) {
+                            const barAfter = emitMini(simItems[i], true);
+                            const rawBar = itemSpans[i].text;
+                            if (barAfter !== rawBar && compactLen(barAfter) <= compactLen(rawBar)) {
+                                const rule = primaryRule(itemHits[i]);
+                                const narrowed = narrowDiffSpan(itemSpans[i].from, rawBar, barAfter, rule);
+                                out.push(
+                                    makeMiniEdit(rule, narrowed.from, narrowed.to, narrowed.before, narrowed.after),
+                                );
+                            }
+                        }
+                        i++;
+                    }
+                    return;
+                }
+            }
+        }
+    }
+
+    // 3. Fallback: whole-string simplification (narrowed if single-line).
+    const res = simplifyMiniWithRule(inner, opts, numericCtx);
+    if (res !== null) {
+        if (!inner.includes('\n') && !res.after.includes('\n')) {
+            const narrowed = narrowDiffSpan(trimFrom, trimmed, res.after, res.rule);
+            out.push(makeMiniEdit(res.rule, narrowed.from, narrowed.to, narrowed.before, narrowed.after));
+        } else {
+            out.push(makeMiniEdit(res.rule, innerFrom, innerFrom + inner.length, inner, res.after));
+        }
+    }
+}
 
 const CANONICAL_CONTROLS: Record<string, string> = {
     lpf: 'lpf',
@@ -693,27 +1603,6 @@ function isChainRoot(node: SyntaxNode): boolean {
     return false;
 }
 
-function isPickRestartReceiver(strNode: SyntaxNode, code: string): boolean {
-    let cur: SyntaxNode | null = strNode;
-    while (cur?.parent?.name === 'MemberExpression' && sameNode(cur.parent.firstChild, cur)) {
-        const prop = cur.parent.lastChild;
-        if (prop?.name === 'PropertyName' && code.slice(prop.from, prop.to) === 'pickRestart') {
-            return true;
-        }
-        const outer: SyntaxNode | null = cur.parent.parent;
-        if (outer?.name !== 'CallExpression') break;
-        cur = outer;
-    }
-    return false;
-}
-
-function classifyMiniRule(before: string, after: string, opts: SimplifyOptions): SimplifyRuleId {
-    if (opts.euclid && after.includes('(') && !before.includes('(')) return 'euclid';
-    if (opts.ranges && after.includes(' .. ') && !before.includes(' .. ')) return 'range';
-    if (opts.slowcat && before.includes('<')) return 'slowcat';
-    return 'repeats';
-}
-
 function tryCollapseCatCall(call: SyntaxNode, ident: string, code: string): SimplifyEdit | null {
     const args = argNodes(call);
     if (args.length < 2) return null;
@@ -805,62 +1694,50 @@ export function findSimplifications(
     tree: Tree = parser.parse(code),
 ): SimplifyEdit[] {
     const found: SimplifyEdit[] = [];
-    const cursor = tree.cursor();
 
-    do {
-        if (cursor.name === 'String') {
-            const node = cursor.node;
-            if (isPickRestartReceiver(node, code)) continue;
-            const str = plainStringSpan(node, code);
-            if (!str) continue;
+    // 1. Mini-notation string literals (`"…"`, `'…'`, `` `…` ``, single- or multi-line).
+    if (opts.repeats || opts.slowcat || opts.ranges || opts.euclid) {
+        for (const lit of scanMiniStrings(code)) {
+            if (isPickSelector(code, lit.quoteEnd) || isObjectKey(code, lit.quoteEnd)) continue;
+            const callee = enclosingCallName(code, lit.quoteStart);
+            if (callee && SKIP_MINI_CALLEES.has(callee)) continue;
+            if (lit.text.includes('://')) continue;
 
-            // Check enclosing call if this string is an argument.
-            let callee: string | null = null;
-            if (node.parent?.name === 'ArgList' && node.parent.parent?.name === 'CallExpression') {
-                callee = calleeInfo(node.parent.parent, code).name;
-            } else if (node.parent?.name === 'MemberExpression') {
-                // Standalone string receiver (not pickRestart), e.g. `"bd bd bd bd".gain(0.5)`.
-                callee = 's';
-            }
-            if (!callee || SKIP_MINI_CALLEES.has(callee)) continue;
+            const numericCtx = callee !== null && NUMERIC_CALLEES.has(callee);
+            collectMiniEdits(lit.text, lit.innerFrom, opts, numericCtx, found);
+        }
+    }
 
-            const numericCtx = NUMERIC_CALLEES.has(callee);
-            const next = simplifyMini(str.text, opts, numericCtx);
-            if (next !== null) {
-                found.push({
-                    rule: classifyMiniRule(str.text, next, opts),
-                    from: str.innerFrom,
-                    to: str.innerTo,
-                    before: str.text,
-                    after: next,
-                    summary: `"${str.text}" → "${next}"`,
-                });
-            }
-        } else if (cursor.name === 'CallExpression') {
-            const call = cursor.node;
-            const info = calleeInfo(call, code);
+    // 2. JS method-chain & combinator simplifications via Lezer AST.
+    if (opts.chains || opts.adsr) {
+        const cursor = tree.cursor();
+        do {
+            if (cursor.name === 'CallExpression') {
+                const call = cursor.node;
+                const info = calleeInfo(call, code);
 
-            if (info.isTopLevel && info.name && opts.chains) {
-                if (['fastcat', 'seq', 'sequence', 'slowcat', 'cat'].includes(info.name)) {
-                    const collapsed = tryCollapseCatCall(call, info.name, code);
-                    if (collapsed) found.push(collapsed);
-                } else if (info.name === 'stack') {
-                    const outerLinks = chainRootedAt(call, code);
-                    if (!outerLinks.some((l) => l.name === 'bank')) {
-                        const factored = tryFactorStackBank(call, code);
-                        if (factored) found.push(factored);
+                if (info.isTopLevel && info.name && opts.chains) {
+                    if (['fastcat', 'seq', 'sequence', 'slowcat', 'cat'].includes(info.name)) {
+                        const collapsed = tryCollapseCatCall(call, info.name, code);
+                        if (collapsed) found.push(collapsed);
+                    } else if (info.name === 'stack') {
+                        const outerLinks = chainRootedAt(call, code);
+                        if (!outerLinks.some((l) => l.name === 'bank')) {
+                            const factored = tryFactorStackBank(call, code);
+                            if (factored) found.push(factored);
+                        }
+                    }
+                }
+
+                if (isChainRoot(call)) {
+                    const links = chainRootedAt(call, code);
+                    if (links.length > 0) {
+                        analyzeChainLinks(links, code, opts, found);
                     }
                 }
             }
-
-            if ((opts.chains || opts.adsr) && isChainRoot(call)) {
-                const links = chainRootedAt(call, code);
-                if (links.length > 0) {
-                    analyzeChainLinks(links, code, opts, found);
-                }
-            }
-        }
-    } while (cursor.next());
+        } while (cursor.next());
+    }
 
     found.sort((a, b) => a.from - b.from || b.to - a.to);
     const deduped: SimplifyEdit[] = [];

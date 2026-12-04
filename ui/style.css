@@ -6177,7 +6177,7 @@ body.stage-active #fullscreenVizHUD { display: none; }
 .simplify-list {
     flex: 1 1 auto;
     min-height: 120px;
-    max-height: 240px;
+    max-height: 300px;
     overflow-y: auto;
     display: flex;
     flex-direction: column;
@@ -6206,6 +6206,15 @@ body.stage-active #fullscreenVizHUD { display: none; }
 
 .simplify-row:hover {
     border-color: color-mix(in srgb, var(--neon, #47f6ff) 36%, transparent);
+}
+
+.simplify-line {
+    flex: 0 0 auto;
+    min-width: 34px;
+    font-size: 10.5px;
+    color: var(--text-dim, #8ca0c0);
+    text-align: right;
+    font-variant-numeric: tabular-nums;
 }
 
 .simplify-badge {
@@ -6240,4 +6249,91 @@ body.stage-active #fullscreenVizHUD { display: none; }
 
 .simplify-after {
     color: var(--neon-bright, #7ef9ff);
+}
+
+/* ── CodeMirror lint tooltip & inline diagnostic actions ───────────────── */
+.cm-tooltip.cm-tooltip-lint {
+    max-width: min(560px, 85vw);
+    padding: 4px 0;
+    background: var(--bg-elevated, #101622);
+    border: 1px solid color-mix(in srgb, var(--neon, #47f6ff) 30%, var(--border, #283347));
+    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.55);
+}
+
+.cm-tooltip-lint .cm-diagnostic {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 6px;
+    padding: 7px 11px;
+    margin: 0;
+    font-family: var(--font-mono);
+    font-size: 12px;
+    line-height: 1.45;
+    color: var(--text-primary, #e6f1ff);
+    overflow-wrap: anywhere;
+    white-space: normal;
+}
+
+.cm-tooltip-lint .cm-diagnostic + .cm-diagnostic {
+    border-top: 1px solid var(--border-subtle, rgba(71, 246, 255, 0.12));
+}
+
+.cm-tooltip-lint .cm-diagnostic-info {
+    border-left: 3px solid var(--neon, #47f6ff);
+}
+
+.cm-tooltip-lint .cm-diagnostic-warning {
+    border-left: 3px solid var(--yellow, #ffd166);
+}
+
+.cm-tooltip-lint .cm-diagnostic-error {
+    border-left: 3px solid var(--danger, #ff5470);
+}
+
+.cm-tooltip-lint .cm-diagnosticText {
+    display: block;
+    width: 100%;
+    white-space: normal;
+}
+
+/* Override global `button` fixed height / uppercase / corner pip inside CM6 lint tooltips */
+.cm-tooltip-lint button.cm-diagnosticAction {
+    position: static;
+    display: inline-flex;
+    align-items: center;
+    height: auto;
+    min-height: 22px;
+    margin: 0;
+    padding: 3px 9px;
+    font-family: var(--font-mono);
+    font-size: 11px;
+    font-weight: 600;
+    line-height: 1.3;
+    text-transform: none;
+    letter-spacing: 0.02em;
+    white-space: nowrap;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    color: var(--neon-bright, #7ef9ff);
+    background: rgba(71, 246, 255, 0.10);
+    border: 1px solid color-mix(in srgb, var(--neon, #47f6ff) 42%, transparent);
+    border-radius: 2px;
+}
+
+.cm-tooltip-lint button.cm-diagnosticAction::before {
+    display: none;
+}
+
+.cm-tooltip-lint button.cm-diagnosticAction:hover:not(:disabled) {
+    background: rgba(71, 246, 255, 0.22);
+    border-color: var(--neon, #47f6ff);
+    color: #ffffff;
+    box-shadow: 0 0 10px rgba(71, 246, 255, 0.22);
+}
+
+.cm-editor .cm-lintRange-info {
+    background-image: none;
+    border-bottom: 1.5px dotted color-mix(in srgb, var(--neon, #47f6ff) 65%, transparent);
 }

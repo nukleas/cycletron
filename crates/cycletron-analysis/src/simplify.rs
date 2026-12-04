@@ -10,6 +10,20 @@
 use serde::{Deserialize, Serialize};
 
 const NUMERIC_CALLEES: &[&str] = &["n", "arp", "struct", "mask"];
+const SKIP_MINI_CALLEES: &[&str] = &[
+    "bank",
+    "scale",
+    "adsr",
+    "orbit",
+    "ir",
+    "dict",
+    "dictionary",
+    "voicings",
+    "unit",
+    "setbpm",
+    "setcpm",
+    "log",
+];
 
 /// User-configurable toggles controlling which syntax simplifications apply.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -138,20 +152,100 @@ fn match_euclid(mask: &[bool]) -> Option<(usize, usize, usize)> {
 // Mini-notation AST & recursive simplifier
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 enum MNode {
     Atom(String),
-    Rest,
+    /// Rest token preserving the author's character (`'~'` or `'-'`).
+    Rest(char),
     Elongate,
     Group(Box<MNode>),
     Alt(Vec<MNode>),
     Seq(Vec<MNode>),
-    Stack(Vec<MNode>),
+    /// Parallel stack (`a, b` vs `a,b`), remembering whether commas had spaces.
+    Stack(Vec<MNode>, bool),
     Weight(Box<MNode>, usize),
     Rep(Box<MNode>, usize),
     Fast(Box<MNode>, String),
-    /// Unparsed/opaque construct (`{…}`, `|`, `?`, `/`, `.`, `(…)`): preserved verbatim.
+    Slow(Box<MNode>, String),
+    /// Unparsed/opaque construct (`{…}`, `|`, `?`, `.`, `(…)`): preserved verbatim.
     Raw(String),
+}
+
+impl PartialEq for MNode {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (MNode::Atom(a), MNode::Atom(b)) => a == b,
+            (MNode::Rest(_), MNode::Rest(_)) => true,
+            (MNode::Elongate, MNode::Elongate) => true,
+            (MNode::Group(a), MNode::Group(b)) => a == b,
+            (MNode::Alt(a), MNode::Alt(b)) => a == b,
+            (MNode::Seq(a), MNode::Seq(b)) => a == b,
+            (MNode::Stack(a, _), MNode::Stack(b, _)) => a == b,
+            (MNode::Weight(a, wa), MNode::Weight(b, wb)) => wa == wb && a == b,
+            (MNode::Rep(a, ra), MNode::Rep(b, rb)) => ra == rb && a == b,
+            (MNode::Fast(a, fa), MNode::Fast(b, fb)) => fa == fb && a == b,
+            (MNode::Slow(a, sa), MNode::Slow(b, sb)) => sa == sb && a == b,
+            (MNode::Raw(a), MNode::Raw(b)) => a == b,
+            _ => false,
+        }
+    }
+}
+
+impl Eq for MNode {}
+
+#[derive(Debug, Default, Clone, Copy)]
+struct RuleHits {
+    repeats: bool,
+    slowcat: bool,
+    range: bool,
+    euclid: bool,
+}
+
+impl RuleHits {
+    fn any(self) -> bool {
+        self.repeats || self.slowcat || self.range || self.euclid
+    }
+
+    fn primary_rule(self) -> &'static str {
+        if self.euclid {
+            "euclid"
+        } else if self.range {
+            "range"
+        } else if self.slowcat && !self.repeats {
+            "slowcat"
+        } else if self.repeats {
+            "repeats"
+        } else {
+            "slowcat"
+        }
+    }
+}
+
+fn is_deterministic(node: &MNode) -> bool {
+    match node {
+        MNode::Atom(_) | MNode::Rest(_) | MNode::Elongate => true,
+        MNode::Raw(s) => !s.contains(['?', '|', '{', '}', '^', '%']),
+        MNode::Group(x)
+        | MNode::Weight(x, _)
+        | MNode::Rep(x, _)
+        | MNode::Fast(x, _)
+        | MNode::Slow(x, _) => is_deterministic(x),
+        MNode::Alt(xs) | MNode::Seq(xs) | MNode::Stack(xs, _) => xs.iter().all(is_deterministic),
+    }
+}
+
+/// True when `node` produces identical events on every cycle (so `.fast(N)` repeats it
+/// identically without advancing an inner `<…>` alternation or `/N` slow cycle).
+fn is_cycle_invariant(node: &MNode) -> bool {
+    match node {
+        MNode::Atom(_) | MNode::Rest(_) | MNode::Elongate => true,
+        MNode::Alt(_) | MNode::Slow(_, _) => false,
+        MNode::Raw(s) => !s.contains(['<', '>', '/', '?', '|', '{', '}', '^', '%']),
+        MNode::Group(x) | MNode::Weight(x, _) | MNode::Rep(x, _) | MNode::Fast(x, _) => {
+            is_cycle_invariant(x)
+        }
+        MNode::Seq(xs) | MNode::Stack(xs, _) => xs.iter().all(is_cycle_invariant),
+    }
 }
 
 fn is_plain_atom(s: &str) -> bool {
@@ -160,25 +254,48 @@ fn is_plain_atom(s: &str) -> bool {
         && s != "-"
         && s != "_"
         && !s.contains([
-            '[', ']', '<', '>', '{', '}', ',', '|', '*', '!', '@', '/', '?', '(', ')',
+            '[', ']', '<', '>', '{', '}', ',', '|', '*', '!', '@', '/', '?', '(', ')', '%', '^',
         ])
 }
 
-/// Parse a mini-notation string into [`MNode`], falling back to `MNode::Raw`
-/// on constructs we intentionally leave untouched (`{…}` polymeter, `|` choice,
-/// `.` feet, `?` degrade, `/` slow).
+/// Detect whether top-level commas in `s` are followed by whitespace (e.g. `a, b` vs `a,b`).
+fn top_commas_spaced(s: &str) -> bool {
+    let bytes = s.as_bytes();
+    let mut depth = 0i32;
+    let mut spaced = 0usize;
+    let mut compact = 0usize;
+    for (i, &b) in bytes.iter().enumerate() {
+        match b {
+            b'[' | b'<' | b'{' | b'(' => depth += 1,
+            b']' | b'>' | b'}' | b')' => depth -= 1,
+            b',' if depth == 0 => {
+                if bytes.get(i + 1).is_some_and(u8::is_ascii_whitespace) {
+                    spaced += 1;
+                } else {
+                    compact += 1;
+                }
+            }
+            _ => {}
+        }
+    }
+    spaced >= compact
+}
+
+/// Parse a mini-notation string into [`MNode`], scoping opaque constructs
+/// (`{…}`, `|`, `?`, `.`, `..`) to the narrowest affected node so surrounding
+/// sequences and `<…>` bars can still be simplified.
 fn parse_mini(src: &str) -> MNode {
     let s = src.trim();
     if s.is_empty() {
         return MNode::Raw(src.to_string());
     }
-    // Bail out on operators whose timing semantics interact subtly with rewrites.
-    if s.contains(['{', '}', '|', '?', '%', '^']) {
-        return MNode::Raw(s.to_string());
-    }
     let comma_parts = split_top(s, ',');
     if comma_parts.len() > 1 {
-        return MNode::Stack(comma_parts.into_iter().map(parse_mini).collect());
+        let spaced = top_commas_spaced(s);
+        return MNode::Stack(comma_parts.into_iter().map(parse_mini).collect(), spaced);
+    }
+    if split_top(s, '|').len() > 1 {
+        return MNode::Raw(s.to_string());
     }
     let slots = split_whitespace_top(s);
     if slots.is_empty() {
@@ -196,13 +313,16 @@ fn parse_mini(src: &str) -> MNode {
 
 fn parse_slot(tok: &str) -> MNode {
     let t = tok.trim();
-    if t == "~" || t == "-" {
-        return MNode::Rest;
+    if t == "~" {
+        return MNode::Rest('~');
+    }
+    if t == "-" {
+        return MNode::Rest('-');
     }
     if t == "_" {
         return MNode::Elongate;
     }
-    // Suffix modifiers outside brackets: `!N`, `@N`, `*N`.
+    // Suffix modifiers outside brackets: `!N`, `@N`, `*N`, `/N`.
     if let Some((base, op, num)) = split_suffix_modifier(t) {
         match op {
             '!' => {
@@ -222,6 +342,9 @@ fn parse_slot(tok: &str) -> MNode {
             '*' if !num.is_empty() && num.chars().all(|c| c.is_ascii_digit() || c == '.') => {
                 return MNode::Fast(Box::new(parse_slot(base)), num.to_string());
             }
+            '/' if !num.is_empty() && num.chars().all(|c| c.is_ascii_digit() || c == '.') => {
+                return MNode::Slow(Box::new(parse_slot(base)), num.to_string());
+            }
             _ => {}
         }
         return MNode::Raw(t.to_string());
@@ -231,7 +354,7 @@ fn parse_slot(tok: &str) -> MNode {
     }
     if is_wrapped(t, '<', '>') {
         let inner = &t[1..t.len() - 1];
-        if split_top(inner, ',').len() > 1 {
+        if split_top(inner, ',').len() > 1 || split_top(inner, '|').len() > 1 {
             return MNode::Raw(t.to_string());
         }
         let items = split_whitespace_top(inner);
@@ -254,13 +377,17 @@ fn split_suffix_modifier(t: &str) -> Option<(&str, char, &str)> {
         match b {
             b'[' | b'<' | b'{' | b'(' => depth += 1,
             b']' | b'>' | b'}' | b')' => depth -= 1,
-            b'!' | b'@' | b'*' if depth == 0 && i > 0 => split_at = Some((i, b as char)),
+            b'!' | b'@' | b'*' | b'/' if depth == 0 && i > 0 => split_at = Some((i, b as char)),
             _ => {}
         }
     }
     let (idx, op) = split_at?;
     let tail = &t[idx + 1..];
-    if tail.is_empty() || tail.contains(['[', ']', '<', '>', '(', ')', '!', '@', '*', '/']) {
+    if tail.is_empty()
+        || tail.contains([
+            '[', ']', '<', '>', '{', '}', '(', ')', '!', '@', '*', '/', '?', '%', '^', '|',
+        ])
+    {
         return None;
     }
     Some((&t[..idx], op, tail))
@@ -284,26 +411,44 @@ fn is_wrapped(t: &str, open: char, close: char) -> bool {
     depth == 0
 }
 
-fn split_top(s: &str, sep: char) -> Vec<&str> {
+struct TokenSpan<'a> {
+    text: &'a str,
+    from: usize,
+    to: usize,
+}
+
+fn split_top_with_spans<'a>(s: &'a str, sep: char, base_offset: usize) -> Vec<TokenSpan<'a>> {
     let mut out = Vec::new();
     let mut depth = 0i32;
     let mut start = 0usize;
+    let push_trimmed = |out: &mut Vec<TokenSpan<'a>>, a: usize, b: usize| {
+        let slice = &s[a..b];
+        let trimmed_start = slice.trim_start();
+        let lo = a + (slice.len() - trimmed_start.len());
+        let trimmed = trimmed_start.trim_end();
+        let hi = lo + trimmed.len();
+        out.push(TokenSpan {
+            text: trimmed,
+            from: base_offset + lo,
+            to: base_offset + hi,
+        });
+    };
     for (i, ch) in s.char_indices() {
         match ch {
             '[' | '<' | '{' | '(' => depth += 1,
             ']' | '>' | '}' | ')' => depth -= 1,
             c if c == sep && depth == 0 => {
-                out.push(s[start..i].trim());
+                push_trimmed(&mut out, start, i);
                 start = i + c.len_utf8();
             }
             _ => {}
         }
     }
-    out.push(s[start..].trim());
+    push_trimmed(&mut out, start, s.len());
     out
 }
 
-fn split_whitespace_top(s: &str) -> Vec<&str> {
+fn split_whitespace_top_with_spans<'a>(s: &'a str, base_offset: usize) -> Vec<TokenSpan<'a>> {
     let mut out = Vec::new();
     let mut depth = 0i32;
     let mut tok_start: Option<usize> = None;
@@ -320,7 +465,11 @@ fn split_whitespace_top(s: &str) -> Vec<&str> {
             }
             c if c.is_whitespace() && depth <= 0 => {
                 if let Some(st) = tok_start.take() {
-                    out.push(&s[st..i]);
+                    out.push(TokenSpan {
+                        text: &s[st..i],
+                        from: base_offset + st,
+                        to: base_offset + i,
+                    });
                 }
             }
             _ => {
@@ -331,15 +480,33 @@ fn split_whitespace_top(s: &str) -> Vec<&str> {
         }
     }
     if let Some(st) = tok_start {
-        out.push(&s[st..]);
+        out.push(TokenSpan {
+            text: &s[st..],
+            from: base_offset + st,
+            to: base_offset + s.len(),
+        });
     }
     out
+}
+
+fn split_top(s: &str, sep: char) -> Vec<&str> {
+    split_top_with_spans(s, sep, 0)
+        .into_iter()
+        .map(|t| t.text)
+        .collect()
+}
+
+fn split_whitespace_top(s: &str) -> Vec<&str> {
+    split_whitespace_top_with_spans(s, 0)
+        .into_iter()
+        .map(|t| t.text)
+        .collect()
 }
 
 fn emit_mini(node: &MNode, as_slot: bool) -> String {
     match node {
         MNode::Atom(a) => a.clone(),
-        MNode::Rest => "~".to_string(),
+        MNode::Rest(ch) => ch.to_string(),
         MNode::Elongate => "_".to_string(),
         MNode::Raw(r) => r.clone(),
         MNode::Group(inner) => format!("[{}]", emit_mini(inner, false)),
@@ -359,18 +526,98 @@ fn emit_mini(node: &MNode, as_slot: bool) -> String {
                 .join(" ");
             if as_slot { format!("[{body}]") } else { body }
         }
-        MNode::Stack(items) => {
+        MNode::Stack(items, spaced) => {
+            let sep = if *spaced { ", " } else { "," };
             let body = items
                 .iter()
                 .map(|x| emit_mini(x, false))
                 .collect::<Vec<_>>()
-                .join(", ");
+                .join(sep);
             if as_slot { format!("[{body}]") } else { body }
         }
         MNode::Weight(base, n) => format!("{}@{n}", emit_mini(base, true)),
         MNode::Rep(base, n) => format!("{}!{n}", emit_mini(base, true)),
         MNode::Fast(base, n) => format!("{}*{n}", emit_mini(base, true)),
+        MNode::Slow(base, n) => format!("{}/{n}", emit_mini(base, true)),
     }
+}
+
+/// Format a simplified top-level `<…>` across multiple lines when the original
+/// string was multiline and the single-line form would exceed `max_line_len`.
+fn emit_mini_preserving_layout(node: &MNode, original: &str) -> String {
+    let single = emit_mini(node, false);
+    if !original.contains('\n') || single.len() <= 96 {
+        return single;
+    }
+    let MNode::Alt(items) = node else {
+        return single;
+    };
+    if items.len() <= 2 {
+        return single;
+    }
+
+    // Detect inner line indent and closing `>` indent from the original string.
+    let lines: Vec<&str> = original.lines().collect();
+    let inner_indent = lines
+        .iter()
+        .skip(1)
+        .find(|l| !l.trim().is_empty() && l.trim() != ">")
+        .map(|l| {
+            let n = l.len() - l.trim_start().len();
+            &l[..n]
+        })
+        .unwrap_or("  ");
+    let close_indent = lines
+        .last()
+        .filter(|l| l.trim().starts_with('>'))
+        .map(|l| {
+            let n = l.len() - l.trim_start().len();
+            &l[..n]
+        })
+        .unwrap_or("");
+    let leading_nl =
+        original.trim_start().starts_with("<\n") || original.trim_start().starts_with("<\r\n");
+    let trailing_nl = original.lines().last().is_some_and(|l| l.trim() == ">");
+
+    let rendered: Vec<String> = items.iter().map(|x| emit_mini(x, true)).collect();
+    let mut wrapped_lines: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    let mut cur_count = 0usize;
+    for tok in rendered {
+        if !cur.is_empty() && (cur.len() + 1 + tok.len() > 96 || cur_count >= 4) {
+            wrapped_lines.push(cur);
+            cur = String::new();
+            cur_count = 0;
+        }
+        if !cur.is_empty() {
+            cur.push(' ');
+        }
+        cur.push_str(&tok);
+        cur_count += 1;
+    }
+    if !cur.is_empty() {
+        wrapped_lines.push(cur);
+    }
+
+    let mut out = String::from("<");
+    if leading_nl {
+        out.push('\n');
+    }
+    for (idx, line) in wrapped_lines.iter().enumerate() {
+        if idx > 0 {
+            out.push('\n');
+        }
+        if leading_nl || idx > 0 {
+            out.push_str(inner_indent);
+        }
+        out.push_str(line);
+    }
+    if trailing_nl {
+        out.push('\n');
+        out.push_str(close_indent);
+    }
+    out.push('>');
+    out
 }
 
 fn exact_period(items: &[MNode]) -> usize {
@@ -383,55 +630,136 @@ fn exact_period(items: &[MNode]) -> usize {
     n
 }
 
-fn simplify_node(node: MNode, opts: &SimplifyOptions, numeric_ctx: bool, in_slot: bool) -> MNode {
+fn rest_char_of(node: &MNode) -> Option<char> {
     match node {
-        MNode::Stack(items) => MNode::Stack(
+        MNode::Rest(c) => Some(*c),
+        MNode::Weight(b, _) | MNode::Rep(b, _) => rest_char_of(b),
+        _ => None,
+    }
+}
+
+/// Decompose a rest-like slot (`~`, `~@4`, `~!3`) into `(char, total_weight, had_weight, had_rep)`.
+fn decompose_rest_slot(node: &MNode) -> Option<(char, usize, bool, bool)> {
+    match node {
+        MNode::Rest(c) => Some((*c, 1, false, false)),
+        MNode::Weight(b, w) => match b.as_ref() {
+            MNode::Rest(c) => Some((*c, *w, true, false)),
+            MNode::Rep(rb, r) => match rb.as_ref() {
+                MNode::Rest(c) => Some((*c, r.saturating_mul(*w), true, true)),
+                _ => None,
+            },
+            _ => None,
+        },
+        MNode::Rep(b, r) => match b.as_ref() {
+            MNode::Rest(c) => Some((*c, *r, false, true)),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// Decompose a deterministic non-rest slot into `(base, reps, per_hit_weight)`.
+/// Note: in `strudel-mini`, `x!r@w` has `reps = r` and `total_weight = r * w`
+/// (each hit lasts `w` units).
+fn decompose_repeat_slot(node: &MNode) -> Option<(MNode, usize, usize)> {
+    if !is_deterministic(node) || matches!(node, MNode::Elongate) {
+        return None;
+    }
+    match node {
+        MNode::Weight(b, w) => match b.as_ref() {
+            MNode::Rep(rb, r) => Some(((**rb).clone(), *r, *w)),
+            MNode::Weight(_, _) => None,
+            other => Some((other.clone(), 1, *w)),
+        },
+        MNode::Rep(b, r) => match b.as_ref() {
+            MNode::Weight(_, _) | MNode::Rep(_, _) => None,
+            other => Some((other.clone(), *r, 1)),
+        },
+        other => Some((other.clone(), 1, 1)),
+    }
+}
+
+fn simplify_node(
+    node: MNode,
+    opts: &SimplifyOptions,
+    numeric_ctx: bool,
+    in_slot: bool,
+    hits: &mut RuleHits,
+) -> MNode {
+    match node {
+        MNode::Stack(items, spaced) => MNode::Stack(
             items
                 .into_iter()
-                .map(|x| simplify_node(x, opts, numeric_ctx, false))
+                .map(|x| simplify_node(x, opts, numeric_ctx, false, hits))
                 .collect(),
+            spaced,
         ),
         MNode::Weight(base, n) => {
-            let b = simplify_node(*base, opts, numeric_ctx, true);
+            let b = simplify_node(*base, opts, numeric_ctx, true, hits);
             if opts.repeats && n == 1 {
+                hits.repeats = true;
                 b
             } else {
                 MNode::Weight(Box::new(b), n)
             }
         }
         MNode::Rep(base, n) => {
-            let b = simplify_node(*base, opts, numeric_ctx, true);
+            let b = simplify_node(*base, opts, numeric_ctx, true, hits);
             if opts.repeats && n == 1 {
+                hits.repeats = true;
                 b
             } else {
                 MNode::Rep(Box::new(b), n)
             }
         }
         MNode::Fast(base, n) => {
-            let b = simplify_node(*base, opts, numeric_ctx, true);
+            let b = simplify_node(*base, opts, numeric_ctx, true, hits);
             if opts.repeats && n == "1" {
+                hits.repeats = true;
                 b
+            } else if opts.repeats
+                && let MNode::Fast(inner_b, inner_n) = &b
+                && let (Ok(a), Ok(c)) = (inner_n.parse::<usize>(), n.parse::<usize>())
+                && a >= 1
+                && c >= 1
+            {
+                hits.repeats = true;
+                MNode::Fast(inner_b.clone(), (a * c).to_string())
             } else {
                 MNode::Fast(Box::new(b), n)
             }
         }
+        MNode::Slow(base, n) => {
+            let b = simplify_node(*base, opts, numeric_ctx, true, hits);
+            if opts.repeats && n == "1" {
+                hits.repeats = true;
+                b
+            } else {
+                MNode::Slow(Box::new(b), n)
+            }
+        }
         MNode::Group(inner) => {
-            let inner = simplify_node(*inner, opts, numeric_ctx, false);
+            let inner = simplify_node(*inner, opts, numeric_ctx, false, hits);
             if opts.repeats {
                 match inner {
-                    // `[[a b]]` -> `[a b]`, `[bd]` -> `bd`, `[<a b>]` -> `<a b>`, `[bd*2]` -> `bd*2`.
+                    // `[[a b]]` -> `[a b]`, `[bd]` -> `bd`, `[<a b>]` -> `<a b>`,
+                    // `[bd*2]` -> `bd*2`, `[~@32]` -> `~@32` (note: `strudel-mini`
+                    // propagates weight out of single-child brackets, so keep `@N`!).
                     MNode::Group(_)
                     | MNode::Atom(_)
-                    | MNode::Rest
+                    | MNode::Rest(_)
                     | MNode::Alt(_)
-                    | MNode::Fast(_, _) => return inner,
+                    | MNode::Fast(_, _)
+                    | MNode::Slow(_, _)
+                    | MNode::Weight(_, _) => {
+                        hits.repeats = true;
+                        return inner;
+                    }
                     _ => {}
                 }
             }
-            if !in_slot
-                && opts.repeats
-                && let MNode::Seq(_) | MNode::Stack(_) = inner
-            {
+            if !in_slot && opts.repeats && matches!(inner, MNode::Seq(_)) {
+                hits.repeats = true;
                 return inner;
             }
             MNode::Group(Box::new(inner))
@@ -439,73 +767,151 @@ fn simplify_node(node: MNode, opts: &SimplifyOptions, numeric_ctx: bool, in_slot
         MNode::Alt(items) => {
             let mut items: Vec<MNode> = items
                 .into_iter()
-                .map(|x| {
-                    // Inside `< [a b] >`, keep `Group(Seq)` as a slot!
-                    simplify_alt_item(x, opts, numeric_ctx)
-                })
+                .map(|x| simplify_alt_item(x, opts, numeric_ctx, hits))
                 .collect();
             if items.is_empty() {
                 return MNode::Alt(items);
             }
             if opts.repeats && items.len() == 1 {
+                hits.repeats = true;
                 return unwrap_for_context(items.pop().unwrap(), in_slot);
             }
             if opts.slowcat {
-                let p = exact_period(&items);
-                items.truncate(p);
-                if items.len() == 1 {
-                    return unwrap_for_context(items.pop().unwrap(), in_slot);
+                if items.iter().all(is_deterministic) {
+                    let p = exact_period(&items);
+                    if p < items.len() {
+                        hits.slowcat = true;
+                        items.truncate(p);
+                        if items.len() == 1 {
+                            return unwrap_for_context(items.pop().unwrap(), in_slot);
+                        }
+                    }
                 }
                 // Run-length compress consecutive identical bars inside `<...>` when strictly shorter.
                 let mut rle = Vec::with_capacity(items.len());
                 let mut i = 0;
                 while i < items.len() {
-                    let mut j = i + 1;
-                    while j < items.len() && items[j] == items[i] {
-                        j += 1;
-                    }
-                    let count = j - i;
-                    if count >= 2 && !matches!(items[i], MNode::Rep(_, _) | MNode::Weight(_, _)) {
-                        let single_str = emit_mini(&items[i], true);
-                        let expanded_len = single_str.len() * count + (count - 1);
-                        let rep_node = MNode::Rep(Box::new(items[i].clone()), count);
-                        let rep_len = emit_mini(&rep_node, true).len();
-                        if rep_len < expanded_len {
-                            rle.push(rep_node);
-                            i = j;
-                            continue;
+                    // Merge consecutive rest bars (`~`, `~!N`, `~@N`).
+                    if let Some((rc, w0, hw0, _)) = decompose_rest_slot(&items[i]) {
+                        let mut j = i + 1;
+                        let mut total_w = w0;
+                        let mut had_weight = hw0;
+                        while j < items.len() {
+                            if let Some((_, wj, hwj, _)) = decompose_rest_slot(&items[j]) {
+                                total_w += wj;
+                                had_weight |= hwj;
+                                j += 1;
+                            } else {
+                                break;
+                            }
                         }
+                        if j - i >= 2 {
+                            let expanded_len: usize = items[i..j]
+                                .iter()
+                                .map(|x| emit_mini(x, true).len())
+                                .sum::<usize>()
+                                + (j - i - 1);
+                            let cand = if had_weight {
+                                MNode::Weight(Box::new(MNode::Rest(rc)), total_w)
+                            } else {
+                                MNode::Rep(Box::new(MNode::Rest(rc)), total_w)
+                            };
+                            if emit_mini(&cand, true).len() < expanded_len {
+                                hits.slowcat = true;
+                                rle.push(cand);
+                                i = j;
+                                continue;
+                            }
+                        }
+                        for item in &items[i..j] {
+                            rle.push(item.clone());
+                        }
+                        i = j;
+                        continue;
                     }
-                    for item in &items[i..j] {
-                        rle.push(item.clone());
+
+                    // Merge consecutive identical deterministic bars (including `x!r` and `x@w`).
+                    if let Some((base0, r0, w0)) = decompose_repeat_slot(&items[i]) {
+                        let mut j = i + 1;
+                        let mut total_reps = r0;
+                        while j < items.len() {
+                            if let Some((bj, rj, wj)) = decompose_repeat_slot(&items[j])
+                                && bj == base0
+                                && wj == w0
+                            {
+                                total_reps += rj;
+                                j += 1;
+                            } else {
+                                break;
+                            }
+                        }
+                        if j - i >= 2 {
+                            let expanded_len: usize = items[i..j]
+                                .iter()
+                                .map(|x| emit_mini(x, true).len())
+                                .sum::<usize>()
+                                + (j - i - 1);
+                            let cand = if w0 == 1 {
+                                MNode::Rep(Box::new(base0), total_reps)
+                            } else {
+                                MNode::Weight(Box::new(MNode::Rep(Box::new(base0), total_reps)), w0)
+                            };
+                            if emit_mini(&cand, true).len() < expanded_len {
+                                hits.slowcat = true;
+                                rle.push(cand);
+                                i = j;
+                                continue;
+                            }
+                        }
+                        for item in &items[i..j] {
+                            rle.push(item.clone());
+                        }
+                        i = j;
+                        continue;
                     }
-                    i = j;
+
+                    rle.push(items[i].clone());
+                    i += 1;
                 }
                 items = rle;
             }
             MNode::Alt(items)
         }
-        MNode::Seq(items) => simplify_seq(items, opts, numeric_ctx, in_slot),
+        MNode::Seq(items) => simplify_seq(items, opts, numeric_ctx, in_slot, hits),
         other => other,
     }
 }
 
-fn simplify_alt_item(node: MNode, opts: &SimplifyOptions, numeric_ctx: bool) -> MNode {
+fn simplify_alt_item(
+    node: MNode,
+    opts: &SimplifyOptions,
+    numeric_ctx: bool,
+    hits: &mut RuleHits,
+) -> MNode {
     match node {
         MNode::Group(inner) => {
-            let simplified = simplify_node(*inner, opts, numeric_ctx, true);
+            let simplified = simplify_node(*inner, opts, numeric_ctx, true, hits);
             match simplified {
-                MNode::Atom(_) | MNode::Rest | MNode::Alt(_) | MNode::Fast(_, _)
+                MNode::Atom(_)
+                | MNode::Rest(_)
+                | MNode::Alt(_)
+                | MNode::Fast(_, _)
+                | MNode::Slow(_, _)
+                | MNode::Weight(_, _)
                     if opts.repeats =>
                 {
+                    hits.repeats = true;
                     simplified
                 }
-                MNode::Group(_) if opts.repeats => simplified,
-                MNode::Seq(_) | MNode::Stack(_) => MNode::Group(Box::new(simplified)),
+                MNode::Group(_) if opts.repeats => {
+                    hits.repeats = true;
+                    simplified
+                }
+                MNode::Seq(_) | MNode::Stack(_, _) => MNode::Group(Box::new(simplified)),
                 other => MNode::Group(Box::new(other)),
             }
         }
-        other => simplify_node(other, opts, numeric_ctx, true),
+        other => simplify_node(other, opts, numeric_ctx, true, hits),
     }
 }
 
@@ -521,13 +927,14 @@ fn simplify_seq(
     opts: &SimplifyOptions,
     numeric_ctx: bool,
     in_slot: bool,
+    hits: &mut RuleHits,
 ) -> MNode {
     let mut items: Vec<MNode> = raw_items
         .into_iter()
-        .map(|x| simplify_alt_item(x, opts, numeric_ctx))
+        .map(|x| simplify_alt_item(x, opts, numeric_ctx, hits))
         .collect();
 
-    // 1. Fold `x _ _` (>= 2 underscores) -> `x@3`.
+    // 1. Fold `x _ _` (>= 2 underscores) -> `x@3`, and `x@N _` (>= 1 underscore) -> `x@(N+1)`.
     if opts.repeats && items.contains(&MNode::Elongate) {
         let mut folded: Vec<MNode> = Vec::with_capacity(items.len());
         let mut i = 0;
@@ -538,11 +945,13 @@ fn simplify_seq(
                     j += 1;
                 }
                 let underscores = j - (i + 1);
-                if underscores >= 2 {
+                let already_weighted = matches!(items[i], MNode::Weight(_, _));
+                if underscores >= 2 || (already_weighted && underscores >= 1) {
                     let (base, base_w) = match &items[i] {
                         MNode::Weight(b, w) => ((**b).clone(), *w),
                         other => (other.clone(), 1),
                     };
+                    hits.repeats = true;
                     folded.push(MNode::Weight(Box::new(base), base_w + underscores));
                     i = j;
                     continue;
@@ -554,7 +963,45 @@ fn simplify_seq(
         items = folded;
     }
 
-    // 2. Numeric contiguous range: `0 1 2 3 4 5 6 7` -> `0 .. 7` (only in numeric contexts).
+    // 2. Common-divisor weight reduction: `[a@4 b@4 c@4]` -> `[a b c]`, `[~@8 sd@8 ~@8 sd@8]` -> `[~ sd ~ sd]`.
+    if opts.repeats
+        && items.len() >= 2
+        && !items.contains(&MNode::Elongate)
+        && items
+            .iter()
+            .any(|x| matches!(x, MNode::Weight(_, w) if *w > 1))
+    {
+        let mut g = 0usize;
+        for item in &items {
+            let w = match item {
+                MNode::Weight(_, w) => *w,
+                _ => 1,
+            };
+            g = gcd(g, w);
+            if g == 1 {
+                break;
+            }
+        }
+        if g > 1 {
+            hits.repeats = true;
+            items = items
+                .into_iter()
+                .map(|item| match item {
+                    MNode::Weight(base, w) => {
+                        let nw = w / g;
+                        if nw <= 1 {
+                            *base
+                        } else {
+                            MNode::Weight(base, nw)
+                        }
+                    }
+                    other => other,
+                })
+                .collect();
+        }
+    }
+
+    // 3. Numeric contiguous range: `0 1 2 3 4 5 6 7` -> `0 .. 7` (only in numeric contexts).
     if opts.ranges && numeric_ctx && items.len() >= 4 {
         let ints: Option<Vec<i64>> = items
             .iter()
@@ -566,6 +1013,7 @@ fn simplify_seq(
         if let Some(nums) = ints {
             let step = nums[1] - nums[0];
             if (step == 1 || step == -1) && nums.windows(2).all(|w| w[1] - w[0] == step) {
+                hits.range = true;
                 let range_str = format!("{} .. {}", nums[0], nums[nums.len() - 1]);
                 return if in_slot {
                     MNode::Group(Box::new(MNode::Raw(range_str)))
@@ -576,14 +1024,14 @@ fn simplify_seq(
         }
     }
 
-    // 3. Euclidean rhythm folding (opt-in): single atom + rests over 5..=16 steps.
+    // 4. Euclidean rhythm folding (opt-in): single atom + rests over 5..=16 steps.
     if opts.euclid && (5..=16).contains(&items.len()) {
         let mut atom: Option<String> = None;
         let mut mask = Vec::with_capacity(items.len());
         let mut valid = true;
         for item in &items {
             match item {
-                MNode::Rest => mask.push(false),
+                MNode::Rest(_) => mask.push(false),
                 MNode::Atom(a) => {
                     if let Some(prev) = &atom {
                         if prev != a {
@@ -605,6 +1053,7 @@ fn simplify_seq(
             && let Some(a) = atom
             && let Some((k, n, rot)) = match_euclid(&mask)
         {
+            hits.euclid = true;
             let euclid_str = if rot == 0 {
                 format!("{a}({k},{n})")
             } else {
@@ -614,39 +1063,169 @@ fn simplify_seq(
         }
     }
 
-    // 4. Whole-sequence uniform repeat: `bd bd bd bd` -> `bd*4` (or `~ ~ ~ ~` -> `~`).
-    if opts.repeats && items.len() >= 2 && items.iter().all(|x| *x == items[0]) {
-        if items[0] == MNode::Rest {
-            return MNode::Rest;
-        }
-        if matches!(items[0], MNode::Atom(_)) {
-            return MNode::Fast(Box::new(items[0].clone()), items.len().to_string());
+    // 5. Whole-sequence exact period folding (BEFORE RLE so boundary rests don't break symmetry!):
+    //    - `p == 1`: `bd bd bd bd` -> `bd*4`, `[bd sd] [bd sd]` -> `[bd sd]*2`,
+    //      `sd*4 sd*4` -> `sd*8`, `~ ~ ~ ~` -> `~`, `e4@4 e4@4` -> `e4*2`.
+    //    - `2 <= p < len`: `~ hh ~ hh ~ hh ~ hh` -> `[~ hh]*4`,
+    //      `~ ~ ~ ~ sd ~ ~ ~ ~ ~ ~ ~ sd ~ ~ ~` -> `[~!4 sd ~!3]*2`.
+    if opts.repeats
+        && items.len() >= 2
+        && !items.contains(&MNode::Elongate)
+        && items.iter().all(is_cycle_invariant)
+    {
+        let p = exact_period(&items);
+        if p == 1 {
+            let reps = items.len();
+            if let Some(rc) = rest_char_of(&items[0]) {
+                hits.repeats = true;
+                return MNode::Rest(rc);
+            }
+            // Equal weights across all identical slots cancel out (`e4@4 e4@4` -> `e4*2`).
+            let unit = match &items[0] {
+                MNode::Weight(b, _) => (**b).clone(),
+                other => other.clone(),
+            };
+            match unit {
+                MNode::Fast(inner_b, k) => {
+                    if let Ok(ki) = k.parse::<usize>()
+                        && ki >= 1
+                    {
+                        hits.repeats = true;
+                        return MNode::Fast(inner_b, (ki * reps).to_string());
+                    }
+                }
+                MNode::Atom(_) | MNode::Group(_) | MNode::Raw(_) => {
+                    hits.repeats = true;
+                    return MNode::Fast(Box::new(unit), reps.to_string());
+                }
+                _ => {}
+            }
+        } else if p < items.len() {
+            let reps = items.len() / p;
+            let mut sub_hits = RuleHits::default();
+            let period_node =
+                simplify_seq(items[..p].to_vec(), opts, numeric_ctx, true, &mut sub_hits);
+            let cand = MNode::Fast(Box::new(period_node), reps.to_string());
+            let cur_len: usize = items
+                .iter()
+                .map(|x| emit_mini(x, true).len())
+                .sum::<usize>()
+                + (items.len() - 1);
+            let cand_len = emit_mini(&cand, in_slot).len();
+            if cand_len < cur_len {
+                hits.repeats = true;
+                hits.euclid |= sub_hits.euclid;
+                hits.range |= sub_hits.range;
+                return cand;
+            }
         }
     }
 
-    // 5. Consecutive slot runs (>= 3 identical items in a sequence): `c4 c4 c4 g4` -> `c4!3 g4`.
-    if opts.repeats && items.len() >= 3 {
+    // 6. Adjacent rest consolidation & consecutive slot runs in a sequence:
+    //    - `~@4 ~` -> `~@5`, `~ ~ ~ cp` -> `~!3 cp`
+    //    - `c4 c4 c4 g4` -> `c4!3 g4`, `c4!2 c4 g4` -> `c4!3 g4`
+    //    - `[a3,c4,e4] [a3,c4,e4] g4` -> `[a3,c4,e4]!2 g4` (run-of-2 for complex nodes)
+    //    - `a4@4 a4@4 a4@4` -> `a4!3@4`, `e4@4 e4@4` -> `e4!2@4`
+    if opts.repeats && items.len() >= 2 {
         let mut out = Vec::with_capacity(items.len());
         let mut i = 0;
         while i < items.len() {
-            let mut j = i + 1;
-            while j < items.len() && items[j] == items[i] {
-                j += 1;
-            }
-            let run = j - i;
-            if run >= 3
-                && !matches!(
-                    items[i],
-                    MNode::Elongate | MNode::Rep(_, _) | MNode::Weight(_, _) | MNode::Raw(_)
-                )
-            {
-                out.push(MNode::Rep(Box::new(items[i].clone()), run));
-            } else {
+            // A. Consecutive rests (`~`, `~!N`, `~@N`).
+            if let Some((rc, w0, hw0, _)) = decompose_rest_slot(&items[i]) {
+                let mut j = i + 1;
+                let mut total_w = w0;
+                let mut had_weight = hw0;
+                while j < items.len() {
+                    if let Some((_, wj, hwj, _)) = decompose_rest_slot(&items[j]) {
+                        total_w += wj;
+                        had_weight |= hwj;
+                        j += 1;
+                    } else {
+                        break;
+                    }
+                }
+                if j - i >= 2 {
+                    let expanded_len: usize = items[i..j]
+                        .iter()
+                        .map(|x| emit_mini(x, true).len())
+                        .sum::<usize>()
+                        + (j - i - 1);
+                    if had_weight {
+                        let cand = MNode::Weight(Box::new(MNode::Rest(rc)), total_w);
+                        if emit_mini(&cand, true).len() < expanded_len {
+                            hits.repeats = true;
+                            out.push(cand);
+                            i = j;
+                            continue;
+                        }
+                    } else if total_w >= 3 {
+                        hits.repeats = true;
+                        out.push(MNode::Rep(Box::new(MNode::Rest(rc)), total_w));
+                        i = j;
+                        continue;
+                    }
+                }
                 for item in &items[i..j] {
                     out.push(item.clone());
                 }
+                i = j;
+                continue;
             }
-            i = j;
+
+            // B. Consecutive identical deterministic non-rest items (unweighted or weighted).
+            if let Some((base0, r0, w0)) = decompose_repeat_slot(&items[i]) {
+                let mut j = i + 1;
+                let mut total_reps = r0;
+                while j < items.len() {
+                    if let Some((bj, rj, wj)) = decompose_repeat_slot(&items[j])
+                        && bj == base0
+                        && wj == w0
+                    {
+                        total_reps += rj;
+                        j += 1;
+                    } else {
+                        break;
+                    }
+                }
+                if j - i >= 2 {
+                    let expanded_len: usize = items[i..j]
+                        .iter()
+                        .map(|x| emit_mini(x, true).len())
+                        .sum::<usize>()
+                        + (j - i - 1);
+                    let cand = if w0 == 1 {
+                        MNode::Rep(Box::new(base0.clone()), total_reps)
+                    } else {
+                        MNode::Weight(
+                            Box::new(MNode::Rep(Box::new(base0.clone()), total_reps)),
+                            w0,
+                        )
+                    };
+                    let cand_len = emit_mini(&cand, true).len();
+                    let should_fold = if w0 == 1 {
+                        total_reps >= 3
+                            || (total_reps == 2
+                                && !matches!(base0, MNode::Atom(_) | MNode::Rest(_))
+                                && cand_len < expanded_len)
+                    } else {
+                        total_reps >= 3 || (total_reps == 2 && expanded_len >= cand_len + 3)
+                    };
+                    if should_fold {
+                        hits.repeats = true;
+                        out.push(cand);
+                        i = j;
+                        continue;
+                    }
+                }
+                for item in &items[i..j] {
+                    out.push(item.clone());
+                }
+                i = j;
+                continue;
+            }
+
+            out.push(items[i].clone());
+            i += 1;
         }
         items = out;
     }
@@ -661,9 +1240,16 @@ fn simplify_seq(
     }
 }
 
-/// Simplify a single mini-notation string under `opts`. Returns `Some(simplified)`
-/// only when the result is strictly shorter or structurally cleaner than `src`.
-pub fn simplify_mini(src: &str, opts: &SimplifyOptions, numeric_ctx: bool) -> Option<String> {
+fn compact_len(s: &str) -> usize {
+    s.split_whitespace().map(str::len).sum::<usize>()
+        + s.split_whitespace().count().saturating_sub(1)
+}
+
+fn simplify_mini_with_rule(
+    src: &str,
+    opts: &SimplifyOptions,
+    numeric_ctx: bool,
+) -> Option<(String, &'static str)> {
     if !opts.repeats && !opts.slowcat && !opts.ranges && !opts.euclid {
         return None;
     }
@@ -671,9 +1257,23 @@ pub fn simplify_mini(src: &str, opts: &SimplifyOptions, numeric_ctx: bool) -> Op
     if matches!(parsed, MNode::Raw(_)) {
         return None;
     }
-    let simplified = simplify_node(parsed, opts, numeric_ctx, false);
-    let out = emit_mini(&simplified, false);
-    (out != src.trim() && out.len() <= src.trim().len()).then_some(out)
+    let mut hits = RuleHits::default();
+    let simplified = simplify_node(parsed, opts, numeric_ctx, false, &mut hits);
+    if !hits.any() {
+        return None;
+    }
+    let out = emit_mini_preserving_layout(&simplified, src);
+    let trimmed = src.trim();
+    if out == trimmed || compact_len(&out) > compact_len(trimmed) {
+        return None;
+    }
+    Some((out, hits.primary_rule()))
+}
+
+/// Simplify a single mini-notation string under `opts`. Returns `Some(simplified)`
+/// only when a real simplification occurred and the result is no longer than `src`.
+pub fn simplify_mini(src: &str, opts: &SimplifyOptions, numeric_ctx: bool) -> Option<String> {
+    simplify_mini_with_rule(src, opts, numeric_ctx).map(|(out, _)| out)
 }
 
 // ---------------------------------------------------------------------------
@@ -730,31 +1330,28 @@ pub fn find_simplifications(code: &str, opts: &SimplifyOptions) -> Vec<Simplific
     let comment_ranges = collect_comment_ranges(code);
     let in_comment = |pos: usize| comment_ranges.iter().any(|&(s, e)| pos >= s && pos < e);
 
-    // 1. Mini-notation string literals inside calls (skipping `.pickRestart` selectors).
+    // 1. Mini-notation string literals (`"…"`, `'…'`, `` `…` ``, single or multiline),
+    // skipping `.pick*` / `.inhabit*` selectors, object keys, and non-mini calls.
     for lit in collect_string_literals(code, &comment_ranges) {
-        if is_pickrestart_selector(code, lit.quote_end) {
+        if is_pick_selector(code, lit.quote_end) || is_object_key(code, lit.quote_end) {
             continue;
         }
         let callee = enclosing_call_name(code, lit.quote_start);
         // Skip non-mini strings like `.bank("RolandTR909")` or `.scale("C4:minor")`.
-        if matches!(callee.as_deref(), Some("bank" | "scale" | "adsr")) {
+        if callee
+            .as_deref()
+            .is_some_and(|c| SKIP_MINI_CALLEES.contains(&c))
+        {
+            continue;
+        }
+        let inner = &code[lit.inner_start..lit.inner_end];
+        if inner.contains("://") {
             continue;
         }
         let numeric_ctx = callee
             .as_deref()
             .is_some_and(|c| NUMERIC_CALLEES.contains(&c));
-        let inner = &code[lit.inner_start..lit.inner_end];
-        if let Some(next) = simplify_mini(inner, opts, numeric_ctx) {
-            let rule = classify_mini_rule(inner, &next, opts);
-            found.push(Simplification {
-                rule,
-                from: lit.inner_start,
-                to: lit.inner_end,
-                before: inner.to_string(),
-                after: next.clone(),
-                summary: format!("\"{inner}\" → \"{next}\""),
-            });
-        }
+        collect_mini_edits(inner, lit.inner_start, opts, numeric_ctx, &mut found);
     }
 
     // 2. Method-chain & combinator simplifications.
@@ -775,15 +1372,386 @@ pub fn find_simplifications(code: &str, opts: &SimplifyOptions) -> Vec<Simplific
     deduped
 }
 
-fn classify_mini_rule(before: &str, after: &str, opts: &SimplifyOptions) -> &'static str {
-    if opts.euclid && after.contains('(') && !before.contains('(') {
-        "euclid"
-    } else if opts.ranges && after.contains(" .. ") && !before.contains(" .. ") {
-        "range"
-    } else if opts.slowcat && before.contains('<') {
-        "slowcat"
-    } else {
-        "repeats"
+fn focused_diff_preview(before: &str, after: &str, max_chars: usize) -> (String, String) {
+    let flat_b: Vec<char> = before
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .collect();
+    let flat_a: Vec<char> = after
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .collect();
+    if flat_b.len() <= max_chars && flat_a.len() <= max_chars {
+        return (flat_b.into_iter().collect(), flat_a.into_iter().collect());
+    }
+
+    let min_len = flat_b.len().min(flat_a.len());
+    let mut pre = 0usize;
+    while pre < min_len && flat_b[pre] == flat_a[pre] {
+        pre += 1;
+    }
+    if pre > 0 && pre < min_len {
+        pre = flat_b[..pre]
+            .iter()
+            .rposition(|&c| c == ' ')
+            .map(|idx| idx + 1)
+            .unwrap_or(0);
+    }
+
+    let mut suf = 0usize;
+    while suf < flat_b.len() - pre
+        && suf < flat_a.len() - pre
+        && flat_b[flat_b.len() - 1 - suf] == flat_a[flat_a.len() - 1 - suf]
+    {
+        suf += 1;
+    }
+    if suf > 0 {
+        let start = flat_b.len() - suf;
+        suf = flat_b[start..]
+            .iter()
+            .position(|&c| c == ' ')
+            .map(|off| flat_b.len() - (start + off))
+            .unwrap_or(0);
+    }
+
+    let slice_focused = |flat: &[char]| -> String {
+        let mid_start = pre;
+        let mid_end = mid_start.max(flat.len().saturating_sub(suf));
+        let seg: String = flat[mid_start..mid_end].iter().collect();
+        let seg = seg.trim();
+        let lead = if mid_start > 0 { "…" } else { "" };
+        let trail = if mid_end < flat.len() { "…" } else { "" };
+        let budget = max_chars
+            .saturating_sub(lead.chars().count() + trail.chars().count())
+            .max(12);
+        if seg.chars().count() > budget {
+            let cut: String = seg.chars().take(budget.saturating_sub(1)).collect();
+            format!("{lead}{cut}…")
+        } else {
+            format!("{lead}{seg}{trail}")
+        }
+    };
+
+    (slice_focused(&flat_b), slice_focused(&flat_a))
+}
+
+fn matching_close_index(s: &str, open: char, close: char) -> Option<usize> {
+    if !s.starts_with(open) {
+        return None;
+    }
+    let mut depth = 0i32;
+    for (i, ch) in s.char_indices() {
+        if ch == open {
+            depth += 1;
+        } else if ch == close {
+            depth -= 1;
+            if depth == 0 {
+                return Some(i);
+            }
+        }
+    }
+    None
+}
+
+fn narrow_diff_span(
+    base_from: usize,
+    before: &str,
+    after: &str,
+    rule: &'static str,
+) -> (usize, usize, String, String) {
+    let fallback = || {
+        (
+            base_from,
+            base_from + before.len(),
+            before.to_string(),
+            after.to_string(),
+        )
+    };
+    if rule == "range" || rule == "euclid" || after.contains(" .. ") {
+        return fallback();
+    }
+
+    let mut b_from = base_from;
+    let mut b = before;
+    let mut a = after;
+
+    for _ in 0..4 {
+        let (Some(b_close), Some(a_close)) = (
+            matching_close_index(b, '[', ']'),
+            matching_close_index(a, '[', ']'),
+        ) else {
+            break;
+        };
+        if b_close <= 1 || a_close <= 1 {
+            break;
+        }
+        if b[b_close..] != a[a_close..] {
+            break;
+        }
+        b_from += 1;
+        b = &b[1..b_close];
+        a = &a[1..a_close];
+    }
+
+    let b_toks = split_whitespace_top_with_spans(b, b_from);
+    let a_toks = split_whitespace_top_with_spans(a, 0);
+    if b_toks.len() < 2 || a_toks.is_empty() {
+        return if b == before {
+            fallback()
+        } else {
+            (b_from, b_from + b.len(), b.to_string(), a.to_string())
+        };
+    }
+
+    let mut pre = 0usize;
+    while pre < b_toks.len() && pre < a_toks.len() && b_toks[pre].text == a_toks[pre].text {
+        pre += 1;
+    }
+    let mut b_end = b_toks.len() - 1;
+    let mut a_end = a_toks.len() - 1;
+    while b_end >= pre && a_end >= pre && b_toks[b_end].text == a_toks[a_end].text {
+        if b_end == 0 || a_end == 0 {
+            return fallback();
+        }
+        b_end -= 1;
+        a_end -= 1;
+    }
+
+    if pre > b_end || pre > a_end {
+        return fallback();
+    }
+    if pre == 0 && b_end == b_toks.len() - 1 {
+        return if b == before {
+            fallback()
+        } else {
+            (b_from, b_from + b.len(), b.to_string(), a.to_string())
+        };
+    }
+
+    let new_from = b_toks[pre].from;
+    let new_to = b_toks[b_end].to;
+    let new_before = &b[new_from - b_from..new_to - b_from];
+    let new_after = &a[a_toks[pre].from..a_toks[a_end].to];
+    if new_before.is_empty() || new_before == new_after {
+        return fallback();
+    }
+    (
+        new_from,
+        new_to,
+        new_before.to_string(),
+        new_after.to_string(),
+    )
+}
+
+fn make_mini_edit(
+    rule: &'static str,
+    from: usize,
+    to: usize,
+    before: String,
+    after: String,
+) -> Simplification {
+    let (pb, pa) = focused_diff_preview(&before, &after, 56);
+    Simplification {
+        rule,
+        from,
+        to,
+        before,
+        after,
+        summary: format!("\"{pb}\" → \"{pa}\""),
+    }
+}
+
+fn collect_mini_edits(
+    inner: &str,
+    inner_from: usize,
+    opts: &SimplifyOptions,
+    numeric_ctx: bool,
+    out: &mut Vec<Simplification>,
+) {
+    let trimmed_start = inner.trim_start();
+    let lead_ws = inner.len() - trimmed_start.len();
+    let trimmed = trimmed_start.trim_end();
+    if trimmed.is_empty() {
+        return;
+    }
+    let trim_from = inner_from + lead_ws;
+
+    // 1. Multi-voice `,` stack: emit per-voice inline edits when long or multiline.
+    let comma_spans = split_top_with_spans(trimmed, ',', trim_from);
+    if comma_spans.len() > 1 && (inner.contains('\n') || trimmed.len() > 64) {
+        for voice in comma_spans {
+            if !voice.text.is_empty() {
+                collect_mini_edits(voice.text, voice.from, opts, numeric_ctx, out);
+            }
+        }
+        return;
+    }
+
+    // 2. Outer `<…>` slowcat: emit bar/run sub-span edits unless the outer period collapses.
+    if comma_spans.len() == 1 && is_wrapped(trimmed, '<', '>') {
+        let alt_body = &trimmed[1..trimmed.len() - 1];
+        if split_top(alt_body, ',').len() == 1 && split_top(alt_body, '|').len() == 1 {
+            let item_spans = split_whitespace_top_with_spans(alt_body, trim_from + 1);
+            if item_spans.len() >= 2 && !item_spans.iter().any(|t| t.text == ".." || t.text == ".")
+            {
+                let mut sim_items = Vec::with_capacity(item_spans.len());
+                let mut item_hits = Vec::with_capacity(item_spans.len());
+                for sp in &item_spans {
+                    let mut h = RuleHits::default();
+                    sim_items.push(simplify_alt_item(
+                        parse_slot(sp.text),
+                        opts,
+                        numeric_ctx,
+                        &mut h,
+                    ));
+                    item_hits.push(h);
+                }
+
+                let outer_collapses = opts.slowcat
+                    && sim_items.iter().all(is_deterministic)
+                    && exact_period(&sim_items) < sim_items.len();
+                if !outer_collapses {
+                    let mut i = 0;
+                    while i < sim_items.len() {
+                        if opts.slowcat {
+                            // A. Consecutive rest bars in `<…>`.
+                            if let Some((rc, w0, hw0, _)) = decompose_rest_slot(&sim_items[i]) {
+                                let mut j = i + 1;
+                                let mut total_w = w0;
+                                let mut had_weight = hw0;
+                                while j < sim_items.len() {
+                                    if let Some((_, wj, hwj, _)) =
+                                        decompose_rest_slot(&sim_items[j])
+                                    {
+                                        total_w += wj;
+                                        had_weight |= hwj;
+                                        j += 1;
+                                    } else {
+                                        break;
+                                    }
+                                }
+                                if j - i >= 2 {
+                                    let expanded_len: usize = sim_items[i..j]
+                                        .iter()
+                                        .map(|x| emit_mini(x, true).len())
+                                        .sum::<usize>()
+                                        + (j - i - 1);
+                                    let cand = if had_weight {
+                                        MNode::Weight(Box::new(MNode::Rest(rc)), total_w)
+                                    } else {
+                                        MNode::Rep(Box::new(MNode::Rest(rc)), total_w)
+                                    };
+                                    let after_str = emit_mini(&cand, true);
+                                    if after_str.len() < expanded_len {
+                                        let from = item_spans[i].from;
+                                        let to = item_spans[j - 1].to;
+                                        let before_str = &inner[from - inner_from..to - inner_from];
+                                        if before_str != after_str {
+                                            out.push(make_mini_edit(
+                                                "slowcat",
+                                                from,
+                                                to,
+                                                before_str.to_string(),
+                                                after_str,
+                                            ));
+                                        }
+                                        i = j;
+                                        continue;
+                                    }
+                                }
+                            }
+
+                            // B. Consecutive identical deterministic bars in `<…>`.
+                            if decompose_rest_slot(&sim_items[i]).is_none()
+                                && let Some((base0, r0, w0)) = decompose_repeat_slot(&sim_items[i])
+                            {
+                                let mut j = i + 1;
+                                let mut total_reps = r0;
+                                while j < sim_items.len() {
+                                    if let Some((bj, rj, wj)) = decompose_repeat_slot(&sim_items[j])
+                                        && bj == base0
+                                        && wj == w0
+                                    {
+                                        total_reps += rj;
+                                        j += 1;
+                                    } else {
+                                        break;
+                                    }
+                                }
+                                if j - i >= 2 {
+                                    let expanded_len: usize = sim_items[i..j]
+                                        .iter()
+                                        .map(|x| emit_mini(x, true).len())
+                                        .sum::<usize>()
+                                        + (j - i - 1);
+                                    let cand = if w0 == 1 {
+                                        MNode::Rep(Box::new(base0), total_reps)
+                                    } else {
+                                        MNode::Weight(
+                                            Box::new(MNode::Rep(Box::new(base0), total_reps)),
+                                            w0,
+                                        )
+                                    };
+                                    let after_str = emit_mini(&cand, true);
+                                    if after_str.len() < expanded_len {
+                                        let from = item_spans[i].from;
+                                        let to = item_spans[j - 1].to;
+                                        let before_str = &inner[from - inner_from..to - inner_from];
+                                        if before_str != after_str {
+                                            out.push(make_mini_edit(
+                                                "slowcat",
+                                                from,
+                                                to,
+                                                before_str.to_string(),
+                                                after_str,
+                                            ));
+                                        }
+                                        i = j;
+                                        continue;
+                                    }
+                                }
+                            }
+                        }
+
+                        // C. Single bar simplified internally.
+                        if item_hits[i].any() {
+                            let bar_after = emit_mini(&sim_items[i], true);
+                            let raw_bar = item_spans[i].text;
+                            if bar_after != raw_bar
+                                && compact_len(&bar_after) <= compact_len(raw_bar)
+                            {
+                                let rule = item_hits[i].primary_rule();
+                                let (from, to, before, after) =
+                                    narrow_diff_span(item_spans[i].from, raw_bar, &bar_after, rule);
+                                out.push(make_mini_edit(rule, from, to, before, after));
+                            }
+                        }
+                        i += 1;
+                    }
+                    return;
+                }
+            }
+        }
+    }
+
+    // 3. Fallback: whole-string simplification (narrowed if single-line).
+    if let Some((next, rule)) = simplify_mini_with_rule(inner, opts, numeric_ctx) {
+        if !inner.contains('\n') && !next.contains('\n') {
+            let (from, to, before, after) = narrow_diff_span(trim_from, trimmed, &next, rule);
+            out.push(make_mini_edit(rule, from, to, before, after));
+        } else {
+            out.push(make_mini_edit(
+                rule,
+                inner_from,
+                inner_from + inner.len(),
+                inner.to_string(),
+                next,
+            ));
+        }
     }
 }
 
@@ -838,9 +1806,10 @@ pub fn haps_equivalent(a: &str, b: &str, cycles: i32) -> bool {
         return false;
     }
     let sigs = |pat: &strudel_core::Pattern| -> Vec<String> {
-        let mut v: Vec<String> = pat
-            .query_arc(0i32, cycles)
-            .into_iter()
+        // Query one cycle at a time so `span_cycles()` internal caps on dense
+        // 16-/32-step `Fastcat` patterns don't truncate multi-cycle arcs.
+        let mut v: Vec<String> = (0..cycles)
+            .flat_map(|c| pat.query_arc(c, c + 1))
             .map(|h| {
                 let whole = h
                     .whole
@@ -853,7 +1822,7 @@ pub fn haps_equivalent(a: &str, b: &str, cycles: i32) -> bool {
                     .iter()
                     .filter(|(k, _)| {
                         let name = format!("{k:?}");
-                        name != "Locations" && name != "Tags"
+                        name != "Locations" && name != "SectionLoc" && name != "Tags"
                     })
                     .map(|(k, val)| format!("{k:?}={val:?}"))
                     .collect();
@@ -878,10 +1847,31 @@ struct StrLit {
     quote_end: usize,
 }
 
+fn frontmatter_end(code: &str) -> usize {
+    if !(code.starts_with("---\n") || code.starts_with("---\r\n")) {
+        return 0;
+    }
+    let mut pos = if code.starts_with("---\r\n") { 5 } else { 4 };
+    while pos < code.len() {
+        let line_end = code[pos..]
+            .find('\n')
+            .map(|off| pos + off + 1)
+            .unwrap_or(code.len());
+        if code[pos..line_end].trim() == "---" {
+            return line_end;
+        }
+        pos = line_end;
+    }
+    0
+}
+
 fn collect_comment_ranges(code: &str) -> Vec<(usize, usize)> {
     let mut ranges = Vec::new();
     let bytes = code.as_bytes();
-    let mut i = 0;
+    let mut i = frontmatter_end(code);
+    if i > 0 {
+        ranges.push((0, i));
+    }
     while i < bytes.len() {
         match bytes[i] {
             b'"' | b'\'' | b'`' => {
@@ -928,26 +1918,35 @@ fn collect_string_literals(code: &str, comments: &[(usize, usize)]) -> Vec<StrLi
             i += 1;
             continue;
         }
-        if bytes[i] == b'"' || bytes[i] == b'\'' {
+        if bytes[i] == b'"' || bytes[i] == b'\'' || bytes[i] == b'`' {
             let q = bytes[i];
             let quote_start = i;
             let inner_start = i + 1;
             i += 1;
             let mut has_escape = false;
-            while i < bytes.len() && bytes[i] != q && bytes[i] != b'\n' {
+            let mut has_interp = false;
+            while i < bytes.len() && bytes[i] != q {
                 if bytes[i] == b'\\' {
                     has_escape = true;
                     i += 1;
+                } else if q == b'`'
+                    && bytes[i] == b'$'
+                    && i + 1 < bytes.len()
+                    && bytes[i + 1] == b'{'
+                {
+                    has_interp = true;
                 }
                 i += 1;
             }
-            if i < bytes.len() && bytes[i] == q && !has_escape {
-                out.push(StrLit {
-                    quote_start,
-                    inner_start,
-                    inner_end: i,
-                    quote_end: i + 1,
-                });
+            if i < bytes.len() && bytes[i] == q {
+                if !has_escape && !has_interp {
+                    out.push(StrLit {
+                        quote_start,
+                        inner_start,
+                        inner_end: i,
+                        quote_end: i + 1,
+                    });
+                }
                 i += 1;
                 continue;
             }
@@ -957,9 +1956,28 @@ fn collect_string_literals(code: &str, comments: &[(usize, usize)]) -> Vec<StrLi
     out
 }
 
-fn is_pickrestart_selector(code: &str, quote_end: usize) -> bool {
+fn is_pick_selector(code: &str, quote_end: usize) -> bool {
     let tail = &code[quote_end..code.len().min(quote_end + 80)];
-    tail.contains(".pickRestart(")
+    [
+        ".pickRestart(",
+        ".pick(",
+        ".pickmod(",
+        ".pickmodRestart(",
+        ".pickReset(",
+        ".pickmodReset(",
+        ".pickOut(",
+        ".pickmodOut(",
+        ".pickF(",
+        ".pickmodF(",
+        ".inhabit(",
+        ".inhabitmod(",
+    ]
+    .iter()
+    .any(|m| tail.contains(m))
+}
+
+fn is_object_key(code: &str, quote_end: usize) -> bool {
+    code[quote_end..].trim_start().starts_with(':')
 }
 
 fn enclosing_call_name(code: &str, quote_start: usize) -> Option<String> {
@@ -1406,11 +2424,16 @@ mod tests {
     use super::*;
 
     fn assert_simplifies_identically(before: &str, expected: &str, opts: &SimplifyOptions) {
-        let got = simplify_source_verified(before, opts, 16);
-        assert_eq!(got, expected, "simplification mismatch for:\n{before}");
+        let raw = simplify_source(before, opts);
+        assert_eq!(raw, expected, "raw simplification mismatch for:\n{before}");
         assert!(
-            haps_equivalent(before, &got, 16),
-            "haps diverged between:\n  {before}\nand:\n  {got}"
+            haps_equivalent(before, &raw, 16),
+            "haps diverged between:\n  {before}\nand:\n  {raw}"
+        );
+        let got = simplify_source_verified(before, opts, 16);
+        assert_eq!(
+            got, expected,
+            "verified simplification mismatch for:\n{before}"
         );
     }
 
@@ -1521,13 +2544,224 @@ mod tests {
         );
         assert_simplifies_identically(
             r#"stack(s("bd*4").gain(0.8).bank("RolandTR909"), s("~ cp ~ cp").gain(0.5).bank("RolandTR909"))"#,
-            r#"stack(s("bd*4").gain(0.8), s("~ cp ~ cp").gain(0.5)).bank("RolandTR909")"#,
+            r#"stack(s("bd*4").gain(0.8), s("[~ cp]*2").gain(0.5)).bank("RolandTR909")"#,
             &all,
         );
         assert_simplifies_identically(
             r#"note("c3").s("sawtooth").attack(0.01).decay(0.2).sustain(0.5).release(0.4)"#,
             r#"note("c3").s("sawtooth").adsr("0.01:0.2:0.5:0.4")"#,
             &all,
+        );
+    }
+
+    #[test]
+    fn inline_periodic_weights_templates_and_style_preserve_exact_haps() {
+        let def = SimplifyOptions::default();
+        let all = SimplifyOptions::all();
+
+        // Periodic multi-token sequences (before RLE so boundary rests don't break symmetry!)
+        assert_simplifies_identically(r#"s("~ hh ~ hh ~ hh ~ hh")"#, r#"s("[~ hh]*4")"#, &def);
+        assert_simplifies_identically(
+            r#"s("bd ~ ~ ~ bd ~ ~ ~ bd ~ ~ ~ bd ~ ~ ~")"#,
+            r#"s("[bd ~!3]*4")"#,
+            &def,
+        );
+        assert_simplifies_identically(
+            r#"s("~ ~ ~ ~ sd ~ ~ ~ ~ ~ ~ ~ sd ~ ~ ~")"#,
+            r#"s("[~!4 sd ~!3]*2")"#,
+            &def,
+        );
+        // Periodic + Euclid opt-in folds inner period cleanly
+        assert_simplifies_identically(
+            r#"note("c4").struct("1 ~ ~ 1 ~ ~ 1 ~ 1 ~ ~ 1 ~ ~ 1 ~").s("sine")"#,
+            r#"note("c4").struct("1(3,8)*2").s("sine")"#,
+            &all,
+        );
+
+        // Whole-sequence uniform repeat on non-atoms (`Group`, `Fast`, `Weight`, deterministic `Raw`)
+        assert_simplifies_identically(r#"s("[bd sd] [bd sd]")"#, r#"s("[bd sd]*2")"#, &def);
+        assert_simplifies_identically(
+            r#"note("[d3,f3,a3] [d3,f3,a3]").s("sine")"#,
+            r#"note("[d3,f3,a3]*2").s("sine")"#,
+            &def,
+        );
+        assert_simplifies_identically(r#"s("sd*4 sd*4")"#, r#"s("sd*8")"#, &def);
+        assert_simplifies_identically(r#"s("bd*2 bd*2 bd*2 bd*2")"#, r#"s("bd*8")"#, &def);
+        assert_simplifies_identically(r#"s("bd(3,8) bd(3,8)")"#, r#"s("bd(3,8)*2")"#, &def);
+        assert_simplifies_identically(
+            r#"note("e4@4 e4@4").s("sine")"#,
+            r#"note("e4*2").s("sine")"#,
+            &def,
+        );
+
+        // Cycle-variant `<a b> <a b>` must NOT become `<a b>*2` (which advances cycles)!
+        // It folds safely to `<a b>!2` via replicate(2) instead.
+        assert_simplifies_identically(
+            r#"note("<c4 e4> <c4 e4>").s("sine")"#,
+            r#"note("<c4 e4>!2").s("sine")"#,
+            &def,
+        );
+
+        // Run-of-2 on complex tokens & weighted runs (`x!r@w`)
+        assert_simplifies_identically(
+            r#"note("[a3,c4,e4] [a3,c4,e4] [f3,a3,c4] [g3,b3,d4]").s("sine")"#,
+            r#"note("[a3,c4,e4]!2 [f3,a3,c4] [g3,b3,d4]").s("sine")"#,
+            &def,
+        );
+        assert_simplifies_identically(r#"s("sd*4 sd*4 sd*8 sd*8")"#, r#"s("sd*4!2 sd*8!2")"#, &def);
+        assert_simplifies_identically(
+            r#"note("e4@4 e4@4 e4@3 ~").s("sine")"#,
+            r#"note("e4!2@4 e4@3 ~").s("sine")"#,
+            &def,
+        );
+        assert_simplifies_identically(
+            r#"note("<e1@4 e1@4 c2>").s("sine")"#,
+            r#"note("<e1!2@4 c2>").s("sine")"#,
+            &def,
+        );
+
+        // Common-divisor weight reduction & singleton weighted group unwrapping
+        assert_simplifies_identically(
+            r#"s("[~@8 sd:14@8 ~@8 sd:14@8]")"#,
+            r#"s("[~ sd:14]*2")"#,
+            &def,
+        );
+        assert_simplifies_identically(
+            r#"note("[a4@4 a4@4 a4@4 g4@4 g4@4 e4@4 d4@4 [d4,e4]@4]").s("sine")"#,
+            r#"note("a4!3 g4 g4 e4 d4 [d4,e4]").s("sine")"#,
+            &def,
+        );
+        assert_simplifies_identically(
+            r#"note("<[~@32] [~@32] [~@32] [g2@6 ~@26]>").s("sine")"#,
+            r#"note("<~@96 [g2@3 ~@13]>").s("sine")"#,
+            &def,
+        );
+
+        // Adjacent rest/rep/elongation consolidation
+        assert_simplifies_identically(
+            r#"note("~@4 ~ c4").s("sine")"#,
+            r#"note("~@5 c4").s("sine")"#,
+            &def,
+        );
+        assert_simplifies_identically(
+            r#"note("c4!2 c4 g4").s("sine")"#,
+            r#"note("c4!3 g4").s("sine")"#,
+            &def,
+        );
+        assert_simplifies_identically(
+            r#"note("c4@2 _ d4").s("sine")"#,
+            r#"note("c4@3 d4").s("sine")"#,
+            &def,
+        );
+
+        // Preserves compact `,` spacing (so chord-heavy `<...>` isn't dropped by length gate!)
+        assert_simplifies_identically(
+            r#"note("<[a3,c#4,e4,g#4] [a3,c#4,e4,g#4] [a3,d4,f#4,a4] [a3,c#4,f#4,a4]>").s("sine")"#,
+            r#"note("<[a3,c#4,e4,g#4]!2 [a3,d4,f#4,a4] [a3,c#4,f#4,a4]>").s("sine")"#,
+            &def,
+        );
+
+        // Preserves `-` rest style and never emits false-positive `-` -> `~` edits
+        assert_eq!(
+            simplify_source(r#"s("bd - sd -")"#, &def),
+            r#"s("bd - sd -")"#
+        );
+        assert_simplifies_identically(
+            r#"note(`<
+  [- a2 - a2 - a2 - a2] [- f2 - f2 - f2 - f2]
+  [- a2 - a2 - a2 - a2] [- f2 - f2 - f2 - f2]
+>`).s("sine")"#,
+            r#"note(`<[- a2]*4 [- f2]*4>`).s("sine")"#,
+            &def,
+        );
+
+        // Scoped bailout: `?` stays opaque without blocking surrounding repeats, and `bd? bd?` is NOT folded
+        assert_simplifies_identically(r#"s("bd? hh hh hh hh")"#, r#"s("bd? hh!4")"#, &def);
+        assert_eq!(
+            simplify_source(r#"s("bd? bd? bd? bd?")"#, &def),
+            r#"s("bd? bd? bd? bd?")"#
+        );
+
+        // `const` variable declarations with mini-notation strings are simplified too
+        assert_simplifies_identically(
+            "const hat = \"~ hh ~ hh ~ hh ~ hh\";\ns(hat)",
+            "const hat = \"[~ hh]*4\";\ns(hat)",
+            &def,
+        );
+
+        // Chained `*N!M` inside `<...>` and `0!3@32` weighted numeric runs (from real songs)
+        assert_simplifies_identically(
+            r#"note("<[[- f#2]*2 [- c#2]*2] [- d#2]*4 [- d#2]*4 [[- f#2]*2 - -]>").s("sawtooth")"#,
+            r#"note("<[[- f#2]*2 [- c#2]*2] [- d#2]*4!2 [[- f#2]*2 - -]>").s("sawtooth")"#,
+            &def,
+        );
+        assert_simplifies_identically(
+            r#"note("<[e4@4 e4@4 e4@3 ~ d4@4 d4@4 d4@3 ~ c4@4 c4@4] [e4@4 e4@4 e4@3 ~ d4@4 d4@4 d4@3 ~ c4@4 c4@4] [a4@4 a4@4 a4@4 g4@4 g4@4 e4@4 d4@4 [d4,e4]@4]>").s("sine")"#,
+            r#"note("<[e4!2@4 e4@3 ~ d4!2@4 d4@3 ~ c4!2@4]!2 [a4!3 g4 g4 e4 d4 [d4,e4]]>").s("sine")"#,
+            &def,
+        );
+
+        // Pinpoint sub-span edits on multiline `<...>` preserve surrounding lines & indentation
+        let multiline = "note(`<\n  [c#6 - c#6] [g#6 g6 f#6 e6]\n  - - - -\n  [-@2 g#6@2 g#6@2 g#6@2 g#6@2 f#6@2 e6]@2\n>`).s(\"sine\")";
+        let edits = find_simplifications(multiline, &def);
+        assert_eq!(edits.len(), 2);
+        assert_eq!(edits[0].before, "- - - -");
+        assert_eq!(edits[0].after, "-!4");
+        assert_eq!(edits[1].before, "g#6@2 g#6@2 g#6@2 g#6@2");
+        assert_eq!(edits[1].after, "g#6!4@2");
+        assert_simplifies_identically(
+            multiline,
+            "note(`<\n  [c#6 - c#6] [g#6 g6 f#6 e6]\n  -!4\n  [-@2 g#6!4@2 f#6@2 e6]@2\n>`).s(\"sine\")",
+            &def,
+        );
+    }
+
+    #[test]
+    fn curated_corpus_simplifications_are_hap_identical() {
+        let corpus_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../corpus");
+        let curated_dirs = [
+            "rhythm", "melody", "harmony", "form", "timbre", "motion", "patterns", "lessons",
+            "showcase",
+        ];
+        let mut checked = 0usize;
+        let mut simplified_count = 0usize;
+        let mut stack: Vec<std::path::PathBuf> = curated_dirs
+            .iter()
+            .map(|d| corpus_root.join(d))
+            .filter(|p| p.exists())
+            .collect();
+        while let Some(dir) = stack.pop() {
+            let Ok(entries) = std::fs::read_dir(&dir) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if p.is_dir() {
+                    stack.push(p);
+                } else if p.extension().is_some_and(|e| e == "strudel") {
+                    let code = std::fs::read_to_string(&p).unwrap();
+                    if strudel_dsl::execute(&code).is_err() {
+                        continue;
+                    }
+                    checked += 1;
+                    for opts in [SimplifyOptions::default(), SimplifyOptions::all()] {
+                        let next = simplify_source(&code, &opts);
+                        if next != code {
+                            simplified_count += 1;
+                            assert!(
+                                haps_equivalent(&code, &next, 8),
+                                "corpus file diverged after simplify ({opts:?}): {}\nAFTER:\n{next}",
+                                p.display()
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        assert!(checked > 0, "expected curated corpus .strudel files");
+        assert!(
+            simplified_count > 0,
+            "expected at least one corpus simplification"
         );
     }
 }

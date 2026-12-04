@@ -801,7 +801,7 @@ $: "<intro drop drop outro>".slow(8).pickRestart({
         let s2 = lint_source(r#"note("c4 c4 c4 c4 g4").s("sine")"#);
         assert!(
             s2.iter()
-                .any(|f| f.code == "simplify-syntax" && f.message.contains("c4!4 g4")),
+                .any(|f| f.code == "simplify-syntax" && f.message.contains("c4!4")),
             "{s2:?}"
         );
         let busy = critique_code(
