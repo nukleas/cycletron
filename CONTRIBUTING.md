@@ -64,6 +64,12 @@ Only submit original work — no transcriptions of copyrighted songs, and any
 audio must be CC0/MIT/public-domain with provenance recorded in
 `ATTRIBUTION.md` and a license text in `licenses/`.
 
+## UI, styling, and copy
+
+When you change UI, styling, or user-facing copy, follow [docs/UI_SMELLS.md](docs/UI_SMELLS.md).
+That covers the desktop app (`ui/`), the site (`site/`), CLI output, and READMEs.
+Keep a flourish only when it shows state or hierarchy, or points to the next action.
+
 ## License
 
 Cycletron is **AGPL-3.0-or-later**. By contributing you agree your
