@@ -1,12 +1,19 @@
 import assert from 'node:assert/strict';
 import {after, before, test} from 'node:test';
+import {fileURLToPath} from 'node:url';
 import {createServer} from 'vite';
 
 let server;
 let mod;
 
 before(async () => {
-    server = await createServer({server: {middlewareMode: true}, appType: 'custom', logLevel: 'error'});
+    server = await createServer({
+        root: fileURLToPath(new URL('..', import.meta.url)),
+        configFile: false,
+        logLevel: 'error',
+        appType: 'custom',
+        server: {middlewareMode: true, hmr: false, watch: null},
+    });
     mod = await server.ssrLoadModule('/src/syntax-simplify.ts');
 });
 
