@@ -13,6 +13,105 @@ const SMOOTHING = 0.8;
 const MIN_DB = -100;
 const MAX_DB = -30;
 
+export interface MonoPcm {
+    mono: Float32Array;
+    sampleRate: number;
+}
+
+/**
+ * Fast, zero-OfflineAudioContext decoder for uncompressed PCM/float WAV files
+ * (the format `cycletron-render` writes). Downmixes straight to mono Float32 in
+ * one pass, using ~1/3 the memory of `decodeAudioData`. Returns null for
+ * non-PCM / compressed audio so callers can fall back to `decodeAudioData`.
+ */
+export function decodePcmWav(bytes: ArrayBuffer): MonoPcm | null {
+    if (bytes.byteLength < 44) return null;
+    const view = new DataView(bytes);
+    // "RIFF" ... "WAVE"
+    if (view.getUint32(0, false) !== 0x52494646 || view.getUint32(8, false) !== 0x57415645) return null;
+
+    let format = 0;
+    let channels = 0;
+    let sampleRate = 0;
+    let bitsPerSample = 0;
+    let dataOffset = -1;
+    let dataSize = 0;
+
+    let offset = 12;
+    while (offset + 8 <= bytes.byteLength) {
+        const id = view.getUint32(offset, false);
+        const size = view.getUint32(offset + 4, true);
+        const body = offset + 8;
+        if (id === 0x666d7420 && body + 16 <= bytes.byteLength) { // "fmt "
+            format = view.getUint16(body, true);
+            channels = view.getUint16(body + 2, true);
+            sampleRate = view.getUint32(body + 4, true);
+            bitsPerSample = view.getUint16(body + 14, true);
+        } else if (id === 0x64617461) { // "data"
+            dataOffset = body;
+            dataSize = Math.min(size, bytes.byteLength - body);
+            break;
+        }
+        offset = body + size + (size & 1);
+    }
+
+    if (dataOffset < 0 || channels === 0 || sampleRate === 0) return null;
+    const bytesPerSample = bitsPerSample >> 3;
+    const frameBytes = channels * bytesPerSample;
+    if (frameBytes === 0) return null;
+    const frames = Math.floor(dataSize / frameBytes);
+    const mono = new Float32Array(frames);
+    const invCh = 1 / channels;
+
+    if (format === 1 && bitsPerSample === 16) {
+        // Common path: 16-bit signed little-endian PCM (what hound writes).
+        const scale = invCh / 32768;
+        if ((dataOffset & 1) === 0) {
+            const pcm = new Int16Array(bytes, dataOffset, frames * channels);
+            if (channels === 2) {
+                for (let i = 0, j = 0; i < frames; i++, j += 2) mono[i] = (pcm[j] + pcm[j + 1]) * scale;
+            } else if (channels === 1) {
+                for (let i = 0; i < frames; i++) mono[i] = pcm[i] * scale;
+            } else {
+                for (let i = 0; i < frames; i++) {
+                    let sum = 0;
+                    const base = i * channels;
+                    for (let c = 0; c < channels; c++) sum += pcm[base + c];
+                    mono[i] = sum * scale;
+                }
+            }
+        } else {
+            for (let i = 0; i < frames; i++) {
+                let sum = 0;
+                const base = dataOffset + i * frameBytes;
+                for (let c = 0; c < channels; c++) sum += view.getInt16(base + c * 2, true);
+                mono[i] = sum * scale;
+            }
+        }
+        return {mono, sampleRate};
+    }
+
+    if (format === 3 && bitsPerSample === 32) {
+        for (let i = 0; i < frames; i++) {
+            let sum = 0;
+            const base = dataOffset + i * frameBytes;
+            for (let c = 0; c < channels; c++) sum += view.getFloat32(base + c * 4, true);
+            mono[i] = sum * invCh;
+        }
+        return {mono, sampleRate};
+    }
+
+    return null;
+}
+
+/** Decode raw audio bytes to mono PCM: fast PCM WAV path, else Web Audio fallback. */
+export async function decodeMonoAudio(bytes: ArrayBuffer): Promise<MonoPcm> {
+    const pcm = decodePcmWav(bytes);
+    if (pcm) return pcm;
+    const audio = await new OfflineAudioContext(2, 1, 44_100).decodeAudioData(bytes);
+    return {mono: downmix(audio), sampleRate: audio.sampleRate};
+}
+
 export class OfflineAnalyser {
     readonly sampleRate: number;
     readonly frequencyBinCount = FFT_SIZE / 2;
@@ -22,9 +121,14 @@ export class OfflineAnalyser {
     private readonly im = new Float64Array(FFT_SIZE);
     private readonly smoothed = new Float64Array(FFT_SIZE / 2);
 
-    constructor(audio: AudioBuffer) {
-        this.sampleRate = audio.sampleRate;
-        this.mono = downmix(audio);
+    constructor(audio: AudioBuffer | MonoPcm) {
+        if ('mono' in audio) {
+            this.sampleRate = audio.sampleRate;
+            this.mono = audio.mono;
+        } else {
+            this.sampleRate = audio.sampleRate;
+            this.mono = downmix(audio);
+        }
     }
 
     /** Fill `freq` and `time` as the live analyser would at `seconds`. */

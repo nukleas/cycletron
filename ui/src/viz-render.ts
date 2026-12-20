@@ -14,7 +14,7 @@ import {ActiveLocations} from './active-locations.js';
 import {direct, type Director, showCode} from './show/director.js';
 import type {Cue, ShowSong} from './show/show.js';
 import {advanceScanlines, bandEnergies, paintFrame} from './viz/frame.js';
-import {OfflineAnalyser} from './viz/offline-analyser.js';
+import {decodeMonoAudio, OfflineAnalyser, type MonoPcm} from './viz/offline-analyser.js';
 import {applyFinish, wash} from './viz/finish.js';
 import {paletteTheme} from './viz/palettes.js';
 import {Transitions} from './viz/transitions.js';
@@ -51,6 +51,28 @@ function yieldToEventLoop(): Promise<void> {
     });
 }
 
+/**
+ * WASM module + linear memory are process-wide singletons: `wasmInit` returns
+ * early on subsequent calls (`if (wasm !== undefined) return wasm`), so a
+ * second `setup()` in the same worker MUST reuse the original `WebAssembly.Memory`.
+ * Creating a fresh 65-page memory caused chunk 2+ to read stale offsets from an
+ * unattached buffer (`RangeError: Length out of range of buffer`).
+ */
+let wasmMemoryPromise: Promise<WebAssembly.Memory> | null = null;
+
+function ensureWasm(): Promise<WebAssembly.Memory> {
+    if (!wasmMemoryPromise) {
+        const memory = new WebAssembly.Memory({initial: 65, maximum: 16384, shared: true});
+        wasmMemoryPromise = wasmInit({module_or_path: wasmUrl, memory}).then(() => memory);
+    }
+    return wasmMemoryPromise;
+}
+
+export interface DecodedAudio {
+    mono: Float32Array;
+    sampleRate: number;
+}
+
 export interface RenderSetup {
     code: string;
     bpm: number;
@@ -66,8 +88,8 @@ export interface RenderSetup {
     sensitivity: number;
     /** Built visualizer packs (their `dist/index.js` text) to load before the modes resolve. */
     packs?: string[];
-    /** The song's mix: a URL, or the WAV itself. */
-    audio: string | ArrayBuffer;
+    /** The song's mix: a URL, raw WAV bytes, or already-decoded mono PCM. */
+    audio: string | ArrayBuffer | DecodedAudio;
 }
 
 interface Track {
@@ -92,6 +114,7 @@ export class OfflineRender {
     /** Milliseconds spent updating every mode, and drawing the shown one, since last taken. */
     private costs = {update: 0, draw: 0};
     private scanlineOffset = 0;
+    private pattern: ReturnType<typeof parsePattern> | null = null;
     private stageCode: {layer: StageCodeLayer; locations: ActiveLocations; code: string;
         pattern: ReturnType<typeof parsePattern>} | null = null;
 
@@ -102,12 +125,20 @@ export class OfflineRender {
     }
 
     async setup(opts: RenderSetup): Promise<void> {
-        const memory = new WebAssembly.Memory({initial: 65, maximum: 16384, shared: true});
-        await wasmInit({module_or_path: wasmUrl, memory});
+        const memory = await ensureWasm();
+        this.pattern?.free();
+        this.pattern = null;
         const pattern = parsePattern(opts.code);
+        this.pattern = pattern;
 
-        const bytes = typeof opts.audio === 'string' ? await (await fetch(opts.audio)).arrayBuffer() : opts.audio;
-        const audio = await new OfflineAudioContext(2, 1, 44_100).decodeAudioData(bytes);
+        let audio: MonoPcm;
+        if (typeof opts.audio === 'string') {
+            audio = await decodeMonoAudio(await (await fetch(opts.audio)).arrayBuffer());
+        } else if (opts.audio instanceof ArrayBuffer) {
+            audio = await decodeMonoAudio(opts.audio);
+        } else {
+            audio = opts.audio;
+        }
         this.analyser = new OfflineAnalyser(audio);
 
         for (const src of opts.packs ?? []) await loadPackSource(src, 'a show pack');
@@ -164,7 +195,7 @@ export class OfflineRender {
         const trails = [...this.tracks.values()].some((t) => t.def.trailFade !== undefined);
         const preroll = trails ? Math.round(TRAIL_PREROLL_SECONDS * this.fps) : 0;
         while (this.next < warm) {
-            this.step(this.next >= warm - preroll || this.fadeFollows());
+            this.step(this.next >= warm - preroll || this.isFadeStart(this.next + 1));
             // A long synchronous warm-up starves WebKitGTK's garbage collector, which
             // runs off the event loop: pages grew to 6–8 GB on Linux and WebKit
             // killed the hidden ones (2026-11-10). Yield often.
@@ -206,10 +237,10 @@ export class OfflineRender {
         return new Promise((resolve, reject) => this.canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('toBlob failed'))), 'image/png'));
     }
 
-    /** Whether the frame after the next one starts a fade, which dissolves from the next one. */
-    private fadeFollows(): boolean {
+    /** Whether `frameIndex` is the first frame of a `fade` transition (so the preceding frame must be kept). */
+    private isFadeStart(frameIndex: number): boolean {
         if (!this.director.fades) return false;
-        const entering = this.director.at(((this.next + 1) / this.fps) * this.cps).entering;
+        const entering = this.director.at((frameIndex / this.fps) * this.cps).entering;
         return entering?.kind === 'fade' && entering.since < 1 / this.fps;
     }
 
@@ -253,11 +284,14 @@ export class OfflineRender {
         }
         this.shown = track;
         const drawing = performance.now();
+        // `this.next` was already incremented, so `this.next` is the upcoming frame index.
+        // Only copy the canvas on the single frame right before a fade starts, rather than every frame.
+        const keepForFade = this.isFadeStart(this.next);
         paintFrame(this.ctx, track.def, track.mode, layers, s, {
             scanlines: frame.scanlines ? this.scanlineOffset : null,
             view: frame.view ?? undefined,
             over: (ctx) => {
-                this.transitions.apply(ctx, s, frame.entering, this.director.fades);
+                this.transitions.apply(ctx, s, frame.entering, keepForFade);
                 wash(ctx, '#ffffff', frame.strobe);
                 applyFinish(ctx, frame.finish, frame.time);
             },

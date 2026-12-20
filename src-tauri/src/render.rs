@@ -35,9 +35,9 @@
 use std::collections::HashMap;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, Stdio};
-use std::sync::Arc;
+use std::process::{Child, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{self, SyncSender, TrySendError};
 use std::time::Instant;
 
 use parking_lot::Mutex;
@@ -593,15 +593,17 @@ fn prepare(flags: &Flags, context: &tauri::Context<tauri::Wry>) -> Result<PathBu
             .ok_or("devUrl must be set for debug builds")?;
         let host = dev.host_str().unwrap_or("localhost");
         let port = dev.port_or_known_default().unwrap_or(80);
-        if std::net::TcpStream::connect_timeout(
-            &std::net::ToSocketAddrs::to_socket_addrs(&(host, port))
-                .ok()
-                .and_then(|mut a| a.next())
-                .ok_or("devUrl does not resolve")?,
-            std::time::Duration::from_secs(2),
-        )
-        .is_err()
-        {
+        let addrs: Vec<std::net::SocketAddr> =
+            std::net::ToSocketAddrs::to_socket_addrs(&(host, port))
+                .map_err(|_| "devUrl does not resolve")?
+                .collect();
+        if addrs.is_empty() {
+            return Err("devUrl does not resolve".into());
+        }
+        let reachable = addrs.iter().any(|addr| {
+            std::net::TcpStream::connect_timeout(addr, std::time::Duration::from_secs(2)).is_ok()
+        });
+        if !reachable {
             return Err(format!("nothing is serving {dev}{}", dev_hint()));
         }
     }
@@ -782,7 +784,9 @@ impl Timings {
 struct Worker {
     chunk: Option<usize>,
     child: Option<Child>,
-    stdin: Option<Arc<Mutex<ChildStdin>>>,
+    /// Bounded FIFO channel to the chunk's dedicated ffmpeg stdin writer thread.
+    tx: Option<SyncSender<Vec<u8>>>,
+    writer: Option<std::thread::JoinHandle<Result<(), String>>>,
     packs_sent: bool,
 }
 
@@ -850,18 +854,27 @@ impl Render {
         if self.stopped.swap(true, Ordering::SeqCst) {
             return false;
         }
-        let children: Vec<Child> = self
-            .workers
-            .lock()
-            .values_mut()
-            .filter_map(|w| {
-                w.stdin = None;
-                w.child.take()
-            })
-            .collect();
+        let (children, writers): (Vec<Child>, Vec<_>) = {
+            let mut workers = self.workers.lock();
+            let mut children = Vec::new();
+            let mut writers = Vec::new();
+            for w in workers.values_mut() {
+                w.tx = None;
+                if let Some(child) = w.child.take() {
+                    children.push(child);
+                }
+                if let Some(writer) = w.writer.take() {
+                    writers.push(writer);
+                }
+            }
+            (children, writers)
+        };
         for mut child in children {
             let _ = child.kill();
             let _ = child.wait();
+        }
+        for writer in writers {
+            let _ = writer.join();
         }
         let muxing = self.mux.lock().take();
         if let Plan::Ready(s) = &*self.plan.lock() {
@@ -1256,8 +1269,6 @@ fn render_cues(payload: CuesPayload, render: State<'_, Render>) -> Result<(), St
     }
     let frames = last - first;
 
-    // Chunks of at least a second (each pays a setup), never across a song.
-    let size = (frames.div_ceil(flags.jobs as u64)).max(fps as u64);
     let parts = out
         .parent()
         .map(Path::to_path_buf)
@@ -1280,27 +1291,27 @@ fn render_cues(payload: CuesPayload, render: State<'_, Render>) -> Result<(), St
             human_size(free)
         ));
     }
-    let mut chunks = Vec::new();
-    for (i, song) in songs.iter().enumerate() {
-        // Songs wholly outside what's rendered (a --to before them, a --from after) get no chunks.
-        if song.start >= last || song.start + song.frames <= first {
-            continue;
-        }
-        let from = first.max(song.start) - song.start;
-        let to = last.min(song.start + song.frames) - song.start;
-        let mut at = from;
-        while at < to {
-            let count = size.min(to - at);
-            chunks.push(Chunk {
-                song: i,
-                start: at,
-                count,
-                part: parts.join(format!("{:03}.mp4", chunks.len())),
-                state: ChunkState::Pending,
-            });
-            at += count;
-        }
-    }
+    let spans: Vec<(usize, u64, u64)> = songs
+        .iter()
+        .enumerate()
+        .filter(|(_, song)| song.start < last && song.start + song.frames > first)
+        .map(|(i, song)| {
+            let from = first.max(song.start) - song.start;
+            let to = last.min(song.start + song.frames) - song.start;
+            (i, from, to)
+        })
+        .collect();
+    let chunks: Vec<Chunk> = plan_chunks(&spans, flags.jobs, fps)
+        .into_iter()
+        .enumerate()
+        .map(|(idx, (song, start, count))| Chunk {
+            song,
+            start,
+            count,
+            part: parts.join(format!("{idx:03}.mp4")),
+            state: ChunkState::Pending,
+        })
+        .collect();
     let playing: Vec<usize> = {
         let mut v: Vec<usize> = chunks.iter().map(|c| c.song).collect();
         v.dedup();
@@ -1390,11 +1401,14 @@ async fn render_next(
     let worker = workers.entry(label.clone()).or_default();
     // A chunk still in flight means the page reloaded under it: start it over.
     if let Some(k) = worker.chunk.take() {
+        worker.tx = None;
         if let Some(mut child) = worker.child.take() {
             let _ = child.kill();
             let _ = child.wait();
         }
-        worker.stdin = None;
+        if let Some(writer) = worker.writer.take() {
+            let _ = writer.join();
+        }
         let chunk = &mut schedule.chunks[k];
         let _ = std::fs::remove_file(&chunk.part);
         chunk.state = ChunkState::Pending;
@@ -1450,7 +1464,20 @@ async fn render_next(
         .stderr(Stdio::inherit())
         .spawn()
         .map_err(|e| format!("ffmpeg: {e}"))?;
-    worker.stdin = child.stdin.take().map(|s| Arc::new(Mutex::new(s)));
+    let mut stdin = child.stdin.take().ok_or("ffmpeg stdin missing")?;
+    // Bounded FIFO channel (capacity 2) lets JS pipeline frame N+1 while frame N
+    // writes to ffmpeg, without unbounded memory growth if ffmpeg falls behind.
+    let (tx, rx) = mpsc::sync_channel::<Vec<u8>>(2);
+    let writer = std::thread::spawn(move || -> Result<(), String> {
+        while let Ok(frame) = rx.recv() {
+            stdin
+                .write_all(&frame)
+                .map_err(|e| format!("ffmpeg stdin: {e}"))?;
+        }
+        Ok(())
+    });
+    worker.tx = Some(tx);
+    worker.writer = Some(writer);
     worker.child = Some(child);
     worker.chunk = Some(k);
     let songs = render.songs.lock();
@@ -1484,6 +1511,80 @@ fn render_mix(index: usize, render: State<'_, Render>) -> Result<tauri::ipc::Res
     Ok(tauri::ipc::Response::new(bytes))
 }
 
+/// Apportion `jobs` chunks across active songs proportionally to their frame
+/// counts (largest-remainder method), keeping chunks at least ~1s (`fps` frames)
+/// and never crossing song boundaries. Avoids uneven tail waves (e.g. 9 chunks
+/// on 8 jobs for a 2-song show).
+fn plan_chunks(spans: &[(usize, u64, u64)], jobs: usize, fps: u32) -> Vec<(usize, u64, u64)> {
+    let min_chunk = (fps as u64).max(1);
+    let active: Vec<(usize, u64, u64)> = spans
+        .iter()
+        .copied()
+        .filter(|&(_, from, to)| to > from)
+        .collect();
+    if active.is_empty() {
+        return Vec::new();
+    }
+    let total_frames: u64 = active.iter().map(|&(_, from, to)| to - from).sum();
+    // Each song gets at least 1 chunk, and at most `floor(len / min_chunk).max(1)`.
+    let max_per_song: Vec<usize> = active
+        .iter()
+        .map(|&(_, from, to)| ((to - from) / min_chunk).max(1) as usize)
+        .collect();
+    let max_total: usize = max_per_song.iter().sum();
+    let target = jobs.max(active.len()).min(max_total);
+
+    let mut counts = vec![1usize; active.len()];
+    let mut remaining = target.saturating_sub(active.len());
+    if remaining > 0 {
+        let mut remainders: Vec<(usize, f64)> = active
+            .iter()
+            .enumerate()
+            .map(|(idx, &(_, from, to))| {
+                let exact = (to - from) as f64 * target as f64 / total_frames as f64;
+                let extra = (exact.floor() as usize)
+                    .saturating_sub(1)
+                    .min(max_per_song[idx] - 1)
+                    .min(remaining);
+                counts[idx] += extra;
+                remaining -= extra;
+                (idx, exact - exact.floor())
+            })
+            .collect();
+        remainders.sort_by(|a, b| b.1.total_cmp(&a.1));
+        while remaining > 0 {
+            let mut progressed = false;
+            for &(idx, _) in &remainders {
+                if remaining == 0 {
+                    break;
+                }
+                if counts[idx] < max_per_song[idx] {
+                    counts[idx] += 1;
+                    remaining -= 1;
+                    progressed = true;
+                }
+            }
+            if !progressed {
+                break;
+            }
+        }
+    }
+
+    let mut chunks = Vec::with_capacity(counts.iter().sum());
+    for (&(song, from, to), &n) in active.iter().zip(&counts) {
+        let len = to - from;
+        let base = len / n as u64;
+        let extra = (len % n as u64) as usize;
+        let mut at = from;
+        for j in 0..n {
+            let count = base + u64::from(j < extra);
+            chunks.push((song, at, count));
+            at += count;
+        }
+    }
+    chunks
+}
+
 /// One frame, raw RGBA, to this window's chunk encoder. Tauri IPC beat a
 /// loopback HTTP sink in release builds on both macOS (8 jobs: 11.0 s vs 13.8 s)
 /// and Linux (4 jobs: 27.8 s vs 38.1 s), measured 2026-11-10.
@@ -1498,23 +1599,25 @@ async fn render_frame(
     };
     let bytes = bytes.clone();
     let label = window.label();
-    let stdin = {
+    let tx = {
         let workers = render.workers.lock();
         workers
             .get(label)
-            .and_then(|w| w.stdin.clone())
+            .and_then(|w| w.tx.clone())
             .ok_or("no chunk is open for this window")?
     };
-    let waited = tauri::async_runtime::spawn_blocking(move || {
-        let at = Instant::now();
-        stdin
-            .lock()
-            .write_all(&bytes)
-            .map_err(|e| format!("ffmpeg stdin: {e}"))?;
-        Ok::<_, String>(at.elapsed())
-    })
-    .await
-    .map_err(|e| e.to_string())??;
+    let waited = match tx.try_send(bytes) {
+        Ok(()) => std::time::Duration::ZERO,
+        Err(TrySendError::Full(bytes)) => tauri::async_runtime::spawn_blocking(move || {
+            let at = Instant::now();
+            tx.send(bytes)
+                .map_err(|_| "ffmpeg writer closed".to_string())?;
+            Ok::<_, String>(at.elapsed())
+        })
+        .await
+        .map_err(|e| e.to_string())??,
+        Err(TrySendError::Disconnected(_)) => return Err("ffmpeg writer closed".into()),
+    };
     render
         .encoder_wait
         .fetch_add(waited.as_nanos() as u64, Ordering::Relaxed);
@@ -1542,19 +1645,29 @@ async fn render_chunk_done(
     render: State<'_, Render>,
 ) -> Result<(), String> {
     render.timings.lock().add(timings);
-    let (child, k) = {
+    let (child, writer, k) = {
         let mut workers = render.workers.lock();
         let worker = workers.get_mut(window.label()).ok_or("unknown window")?;
-        worker.stdin = None;
-        (worker.child.take(), worker.chunk.take())
+        worker.tx = None;
+        (
+            worker.child.take(),
+            worker.writer.take(),
+            worker.chunk.take(),
+        )
     };
     let Some(mut child) = child else {
         return Err("no chunk is open for this window".into());
     };
-    let status = tauri::async_runtime::spawn_blocking(move || child.wait())
-        .await
-        .map_err(|e| e.to_string())?
-        .map_err(|e| e.to_string())?;
+    let status = tauri::async_runtime::spawn_blocking(move || -> Result<_, String> {
+        if let Some(writer) = writer {
+            writer
+                .join()
+                .map_err(|_| "ffmpeg writer thread panicked".to_string())??;
+        }
+        child.wait().map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())??;
     if !status.success() {
         fail(&app, &format!("ffmpeg exited {status}"));
         return Ok(());
@@ -1808,7 +1921,7 @@ fn render_hidden(window: tauri::Window, hidden: bool, render: State<'_, Render>)
 
 #[cfg(test)]
 mod tests {
-    use super::{Quality, jobs_for};
+    use super::{Quality, jobs_for, plan_chunks};
 
     #[test]
     fn default_jobs_fit_the_cores_and_the_free_memory() {
@@ -1819,6 +1932,24 @@ mod tests {
         assert_eq!(jobs_for(8, Some(6 * GB)), 3);
         assert_eq!(jobs_for(8, Some(GB)), 1);
         assert_eq!(jobs_for(1, Some(64 * GB)), 1);
+    }
+
+    #[test]
+    fn proportional_chunks_fill_jobs_without_tail_waves() {
+        // Two-song show (like matrix-rave: 1488 + 3938 frames) on 8 jobs -> 2 + 6 = 8 chunks.
+        let chunks = plan_chunks(&[(0, 0, 1488), (1, 0, 3938)], 8, 60);
+        assert_eq!(chunks.len(), 8);
+        let s0: Vec<_> = chunks.iter().filter(|c| c.0 == 0).collect();
+        let s1: Vec<_> = chunks.iter().filter(|c| c.0 == 1).collect();
+        assert_eq!(s0.len(), 2);
+        assert_eq!(s1.len(), 6);
+        assert_eq!(s0.iter().map(|c| c.2).sum::<u64>(), 1488);
+        assert_eq!(s1.iter().map(|c| c.2).sum::<u64>(), 3938);
+        // Contiguous from 0 to end per song.
+        assert_eq!(s0[0].1, 0);
+        assert_eq!(s0[1].1, s0[0].2);
+        assert_eq!(s1[0].1, 0);
+        assert_eq!(s1.last().unwrap().1 + s1.last().unwrap().2, 3938);
     }
 
     #[test]

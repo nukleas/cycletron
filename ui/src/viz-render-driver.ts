@@ -10,6 +10,7 @@ import {invoke, invokeRaw} from './tauri.js';
 import {LOADED_PACKS, loadPackSource} from './viz/pack-loader.js';
 import {VIZ_MODES} from './viz/registry.js';
 import {cue, parseShow, ShowError, type FormSection} from './show/show.js';
+import {decodeMonoAudio, type MonoPcm} from './viz/offline-analyser.js';
 import type {OfflineRender, RenderSetup} from './viz-render.js';
 
 interface PackSource {
@@ -61,6 +62,7 @@ export async function runDriver(render: OfflineRender): Promise<void> {
             });
             await invoke('render_cues', {payload: {songs, out: show.out, fps: show.fps, size: show.size, quality: show.quality}});
         }
+        let cachedMix: {index: number; audio: MonoPcm} | null = null;
         for (;;) {
             const job = await invoke<Job | null>('render_next');
             if (!job) break;
@@ -73,16 +75,28 @@ export async function runDriver(render: OfflineRender): Promise<void> {
                 timings[key] += now - t;
                 t = now;
             };
-            const mix = await invoke<ArrayBuffer>('render_mix', {index: job.mix});
-            await render.setup({...job, packs: [], audio: mix});
+            if (!cachedMix || cachedMix.index !== job.mix) {
+                const mix = await invoke<ArrayBuffer>('render_mix', {index: job.mix});
+                cachedMix = {index: job.mix, audio: await decodeMonoAudio(mix)};
+            }
+            await render.setup({...job, packs: [], audio: cachedMix.audio});
             lap('setup');
             render.takeCosts();
+            // Pipeline 1 frame in flight: JS renders frame i+1 while frame i travels
+            // over IPC into the chunk's ffmpeg writer thread.
+            let pendingSend: Promise<unknown> | null = null;
             for (let i = 0; i < job.count; i++) {
                 render.advance();
                 t = performance.now();
                 const pixels = render.rgba();
                 lap('readback');
-                await invokeRaw('render_frame', new Uint8Array(pixels.buffer), {});
+                if (pendingSend) await pendingSend;
+                pendingSend = invokeRaw('render_frame', new Uint8Array(pixels.buffer), {});
+                lap('send');
+            }
+            if (pendingSend) {
+                t = performance.now();
+                await pendingSend;
                 lap('send');
             }
             const costs = render.takeCosts();

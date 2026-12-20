@@ -98,6 +98,36 @@ async function assertSeamless(song, chunkAt, fade) {
 test('a chunk across a cut, a title card and the camera matches the continuous render', () =>
     assertSeamless(cues('tunnel', 'kaleidoscope'), 2.5));
 
+test('reusing one worker page across multiple setup() chunks matches the continuous render', async () => {
+    const song = cues('tunnel', 'kaleidoscope');
+    const total = SECONDS * FPS;
+    const split = 2.5 * FPS;
+    const whole = await render(song, 0, total);
+    const browser = await chromium.launch();
+    try {
+        const page = await browser.newPage({viewport: {width: 480, height: 270}, deviceScaleFactor: 1});
+        await page.route('**/__render/mix.wav', (route) => route.fulfill({body: WAV, contentType: 'audio/wav'}));
+        await page.goto(url);
+        await page.waitForFunction(() => 'vizRender' in window);
+        const runChunk = async (startFrame, count) => {
+            await page.evaluate((opts) => window.vizRender.setup(opts), {
+                code: CODE, bpm: BPM, cues: song, song: {passes: 1, fade: {in: 0, out: 0}},
+                width: 480, height: 270, fps: FPS, startFrame, sensitivity: 1, audio: '/__render/mix.wav',
+            });
+            const hashes = [];
+            for (let i = 0; i < count; i++) {
+                hashes.push(createHash('sha1').update(await page.evaluate(() => window.vizRender.frame())).digest('hex'));
+            }
+            return hashes;
+        };
+        const first = await runChunk(0, split);
+        const second = await runChunk(split, total - split);
+        assert.deepEqual([...first, ...second], whole);
+    } finally {
+        await browser.close();
+    }
+});
+
 test('a chunk starting mid-fade, and mid-glitch, in palettes and grain, matches the continuous render', async () => {
     // Shots every half bar (1 s): faded in over a bar in `one`, glitched in `two`.
     const song = cues('tunnel', 'plasma');

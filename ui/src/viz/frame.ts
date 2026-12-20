@@ -104,13 +104,24 @@ function drawScanlines(ctx: CanvasRenderingContext2D, w: number, h: number, hue:
     ctx.stroke();
 }
 
+let vignetteCache: {w: number; h: number; canvas: HTMLCanvasElement} | null = null;
+
 function drawVignette(ctx: CanvasRenderingContext2D, w: number, h: number): void {
-    const grad = ctx.createRadialGradient(
-        w * 0.5, h * 0.5, Math.min(w, h) * 0.35,
-        w * 0.5, h * 0.5, Math.max(w, h) * 0.72,
-    );
-    grad.addColorStop(0, 'rgba(0,0,0,0)');
-    grad.addColorStop(1, 'rgba(0,0,0,0.65)');
-    ctx.fillStyle = grad;
-    ctx.fillRect(0, 0, w, h);
+    if (!vignetteCache || vignetteCache.w !== w || vignetteCache.h !== h) {
+        const canvas = document.createElement('canvas');
+        canvas.width = w;
+        canvas.height = h;
+        const c = canvas.getContext('2d');
+        if (!c) return;
+        const grad = c.createRadialGradient(
+            w * 0.5, h * 0.5, Math.min(w, h) * 0.35,
+            w * 0.5, h * 0.5, Math.max(w, h) * 0.72,
+        );
+        grad.addColorStop(0, 'rgba(0,0,0,0)');
+        grad.addColorStop(1, 'rgba(0,0,0,0.65)');
+        c.fillStyle = grad;
+        c.fillRect(0, 0, w, h);
+        vignetteCache = {w, h, canvas};
+    }
+    ctx.drawImage(vignetteCache.canvas, 0, 0);
 }
