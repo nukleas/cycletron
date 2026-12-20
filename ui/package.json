@@ -4,6 +4,12 @@
   "version": "0.1.0",
   "license": "AGPL-3.0-or-later",
   "type": "module",
+  "browserslist": [
+    "safari >= 16.4",
+    "chrome >= 109",
+    "edge >= 109",
+    "firefox >= 120"
+  ],
   "scripts": {
     "gen:dsl": "node scripts/gen-dsl-surface.mjs",
     "gen:manifest": "node scripts/gen-sample-manifest.mjs",
@@ -24,7 +30,7 @@
     "test:assist": "node --test scripts/editor-assist.test.mjs",
     "lint": "oxlint --deny-warnings",
     "preview": "vite preview --port 5173",
-    "comment:build:wasm": "The prebuilt engine WASM is committed under ui/pkg. Only rerun build:wasm to bump the engine: it needs nightly + wasm-pack and a strudel-rs checkout (STRUDEL_RS, default ../../clean-strudel-rs) at the v<version> tag of the release Cargo.toml pins \u2014 the script refuses anything else. Then commit ui/pkg with the version bump.",
+    "comment:build:wasm": "The prebuilt engine WASM is committed under ui/pkg. Only rerun build:wasm to bump the engine: it needs nightly + wasm-pack and a strudel-rs checkout (STRUDEL_RS, default ../../clean-strudel-rs) at the v<version> tag of the release Cargo.toml pins — the script refuses anything else. Then commit ui/pkg with the version bump.",
     "build:wasm": "node scripts/build-wasm.mjs"
   },
   "dependencies": {
@@ -47,6 +53,8 @@
     "smol-toml": "^1.9.1"
   },
   "devDependencies": {
+    "browserslist-to-esbuild": "^2.1.1",
+    "eslint-plugin-compat": "^7.0.2",
     "oxlint": "^1.96.0",
     "playwright": "^1.65.2",
     "typescript": "^7.0.2",

@@ -189,7 +189,7 @@ class LiveShow {
             this.timer = setInterval(() => void this.poll(), POLL_MS);
             // A browser starts audio only after a click on the page (a ?open= link
             // has none): the show is armed and waits for Play.
-            this.waiting = isWeb && !navigator.userActivation.hasBeenActive;
+            this.waiting = isWeb && !navigator.userActivation?.hasBeenActive;
             // Song and show stay in view, to edit while it plays; ⌘⇧F is the stage.
             if (!this.waiting) await app.play();
             this.announce();

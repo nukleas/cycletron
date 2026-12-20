@@ -375,3 +375,28 @@ test('Rust production code never constructs unbounded reqwest::Client::new()', (
         );
     }
 });
+
+test('macOS minimumSystemVersion, browserslist, compat lint, and Vite target agree', () => {
+    const tauriConf = JSON.parse(readFileSync(join(REPO_ROOT, 'src-tauri/tauri.conf.json'), 'utf8'));
+    const minMacOs = tauriConf.bundle?.macOS?.minimumSystemVersion;
+    assert.equal(minMacOs, '13.3', 'expected macOS 13.3 (Safari 16.4 WKWebView floor)');
+
+    const pkg = JSON.parse(readFileSync(join(UI_ROOT, 'package.json'), 'utf8'));
+    assert.ok(
+        Array.isArray(pkg.browserslist) && pkg.browserslist.includes('safari >= 16.4'),
+        'ui/package.json browserslist must declare safari >= 16.4 to match macOS 13.3',
+    );
+
+    const ox = JSON.parse(readFileSync(join(UI_ROOT, '.oxlintrc.json'), 'utf8'));
+    assert.ok(
+        Array.isArray(ox.jsPlugins) && ox.jsPlugins.includes('eslint-plugin-compat'),
+        '.oxlintrc.json must enable eslint-plugin-compat',
+    );
+    assert.equal(ox.rules?.['compat/compat'], 'error', '.oxlintrc.json must enforce compat/compat');
+
+    const viteCfg = readFileSync(join(UI_ROOT, 'vite.config.ts'), 'utf8');
+    assert.ok(
+        viteCfg.includes('browserslistToEsbuild()'),
+        'vite.config.ts must derive build.target from browserslistToEsbuild()',
+    );
+});

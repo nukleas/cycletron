@@ -1,4 +1,5 @@
 import {defineConfig} from 'vite';
+import browserslistToEsbuild from 'browserslist-to-esbuild';
 import tsc from 'vite-plugin-tsc';
 import type {Plugin} from 'vite';
 import {InlineEnum} from "unplugin-inline-enum";
@@ -173,6 +174,9 @@ export default defineConfig(({mode}) => ({
     base: mode === 'web' ? WEB_BASE : '/',
     clearScreen: false,
     build: {
+        // Derived from package.json's `browserslist`, matching
+        // `bundle.macOS.minimumSystemVersion` and `eslint-plugin-compat`.
+        target: browserslistToEsbuild(),
         outDir: mode === 'web' ? 'dist-web' : 'dist',
         assetsDir: 'assets',
         rollupOptions: {

@@ -7,10 +7,14 @@
     "public/**",
     "node_modules/**"
   ],
+  "jsPlugins": [
+    "eslint-plugin-compat"
+  ],
   "categories": {
     "correctness": "error"
   },
   "rules": {
+    "compat/compat": "error",
     "unicorn/no-new-array": "off",
     "unicorn/no-useless-spread": "off",
     "no-restricted-properties": [
@@ -127,6 +131,15 @@
             "message": "Access Tauri IPC and events through src/tauri.ts rather than reading window.__TAURI__ directly."
           }
         ]
+      }
+    },
+    {
+      "files": [
+        "scripts/**",
+        "vite.config.ts"
+      ],
+      "rules": {
+        "compat/compat": "off"
       }
     }
   ]
