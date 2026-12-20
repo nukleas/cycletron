@@ -99,9 +99,6 @@ jobs:
       - name: cargo clippy (deny warnings)
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
-      - name: cargo check (workspace)
-        run: cargo check --workspace --locked
-
       # Self-maintaining: new crates are tested without touching this file.
       # Includes cycletron-app's lib tests (pure logic; no GUI needed).
       - name: cargo test (workspace)
