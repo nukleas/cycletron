@@ -21,3 +21,9 @@
 #emptyNewBtn {
     display: none !important;
 }
+
+.web-only {
+    display: inline-flex;
+    align-items: center;
+    text-decoration: none;
+}

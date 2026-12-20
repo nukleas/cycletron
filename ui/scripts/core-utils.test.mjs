@@ -21,6 +21,7 @@ const {escapeHtml} = await server.ssrLoadModule('/src/html.ts');
 const {parseTracks, mixer} = await server.ssrLoadModule('/src/mixer.ts');
 const {basename, dirname, relativePath} = await server.ssrLoadModule('/src/paths.ts');
 const {alpha, mix, toRgb} = await server.ssrLoadModule('/src/desktop-theme.ts');
+const {buildShareUrl, encodeSharedCode, readSharedCode} = await server.ssrLoadModule('/src/share-url.ts');
 
 test('scoreText ranks exact > prefix > substring > subtitle > subsequence > miss', () => {
     const exact = scoreText('Save', '', 'save');
@@ -92,4 +93,19 @@ test('desktop-theme color helpers parse and blend hex colors safely', () => {
     assert.equal(alpha('#00ff80', 0.5), 'rgba(0, 255, 128, 0.5)');
     assert.equal(mix('#000000', '#ffffff', 0.5), 'rgb(128, 128, 128)');
     assert.equal(mix('#000000', 'bad', 0.5), null);
+});
+
+test('share-url round-trips compressed Strudel patterns and strips ?open= query', async () => {
+    const song = '// Neon jam — 124 BPM\nsetcpm(31)\n$: s("bd*4, ~ sd ~ sd").bank("RolandTR909")\n$: note("c2 eb2 g2 bb2").s("sawtooth").lpf(800)\n';
+    const url = await buildShareUrl(song, 'https://cycletron.naderlabs.io/play/?open=Showcase/demo.strudel');
+    const parsed = new URL(url);
+    assert.equal(parsed.search, '');
+    assert.ok(parsed.hash.startsWith('#code='));
+    assert.equal(await readSharedCode(parsed.hash), song);
+
+    // Non-code and corrupt hashes fail cleanly to null.
+    assert.equal(await readSharedCode(''), null);
+    assert.equal(await readSharedCode('#other=abc'), null);
+    assert.equal(await readSharedCode('#code=!!!not-valid-deflate!!!'), null);
+    assert.ok((await encodeSharedCode(song)).length > 0);
 });

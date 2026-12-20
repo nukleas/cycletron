@@ -6337,3 +6337,8 @@ body.stage-active #fullscreenVizHUD { display: none; }
     background-image: none;
     border-bottom: 1.5px dotted color-mix(in srgb, var(--neon, #47f6ff) 65%, transparent);
 }
+
+/* Shown only in the web build (ui/web.css overrides to inline-flex). */
+.web-only {
+    display: none;
+}

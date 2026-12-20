@@ -43,6 +43,7 @@ import {diag} from './diagnostics.js';
 import {fileMenuButton} from './file-menu-button.js';
 import {editorEmptyState} from './editor-empty-state.js';
 import {basename} from './paths.js';
+import {buildShareUrl, readSharedCode} from './share-url.js';
 import {currentBpm} from './bpm.js';
 import {toolRowFromTrace} from './ai-tool-row.js';
 import {loadLibraryPacks} from './viz/pack-loader.js';
@@ -231,8 +232,9 @@ async function boot(): Promise<void> {
 
 /**
  * The web build: the read-only library in the file tree, help and the
- * command palette, and `?open=<path in the library>` opening a song or show
- * (the site's example and pack pages link here that way).
+ * command palette, `#code=<compressed>` shareable pattern links, and
+ * `?open=<path in the library>` opening a song or show (the site's
+ * example and pack pages link here that way).
  */
 async function bootWeb(): Promise<void> {
     await waitForStrudelApp();
@@ -240,6 +242,40 @@ async function bootWeb(): Promise<void> {
     commandPalette.init();
     editorEmptyState.init();
     await fileExplorer.init();
+
+    document.getElementById('webShareBtn')?.addEventListener('click', () => {
+        const app = window.strudelApp;
+        if (!app?.editor) return;
+        const code = app.editor.getCode().trim();
+        if (!code) {
+            app.setStatus('Write a pattern first, then share');
+            return;
+        }
+        void (async () => {
+            try {
+                const url = await buildShareUrl(code, location.href);
+                history.replaceState(null, '', url);
+                if (navigator.clipboard?.writeText) {
+                    await navigator.clipboard.writeText(url);
+                    app.setStatus('Link copied');
+                } else {
+                    app.setStatus('Link updated in address bar');
+                }
+            } catch {
+                app.setStatus('Could not build share link');
+            }
+        })();
+    });
+
+    const shared = await readSharedCode(location.hash);
+    if (shared !== null) {
+        const app = window.strudelApp;
+        if (app?.editor) {
+            app.editor.setCode(shared);
+            app.setStatus('Shared pattern loaded — press Play');
+        }
+        return;
+    }
 
     const open = new URLSearchParams(location.search).get('open');
     if (open) {
