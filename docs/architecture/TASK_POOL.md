@@ -29,21 +29,9 @@
 
 ## Pending Confirmation (Product Decisions / Potential External Contract Changes)
 
-1. **Crash-Recovery UI for Streaming Audio Recordings (`recording_orphans` / `recording_recover`)**
-   - **Location**: `src-tauri/src/recording.rs` (lines 347–426)
-   - **Observation**: Backend commands `recording_orphans` and `recording_recover` are implemented, registered, and covered by unit tests (`.part` WAV header patching + promotion), but no frontend UI currently calls them on startup or in the recorder panel.
-   - **Decision Needed**: Should Cycletron scan the last recording folder at startup and prompt to recover interrupted `.part` takes, expose a "Recover Interrupted Recording…" action in the File menu, or remove the two IPC commands if `commit_all()` on normal exit is deemed sufficient? (Retained intact pending product confirmation.)
-
-2. **Legacy `UserSettings.anthropic` Migration Field (`settings.json` Compatibility)**
-   - **Location**: `src-tauri/src/settings.rs` (`AnthropicOverrides`, `migrate_legacy_anthropic`) and `ui/src/types/tauri-commands.ts`
-   - **Observation**: Migrates pre-multiprovider plaintext keys from `settings.json` into the OS keychain on launch.
-   - **Decision Needed**: Retain until `v0.2.0` so users upgrading from early alpha builds seamlessly migrate their key, then remove the legacy struct field. (Retained per Principle #2: explicit backward data compatibility.)
-
-3. **Legacy `ToolTraceWire` Snapshot Deserializer (`session.json` Compatibility)**
-   - **Location**: `crates/cycletron-core/src/types.rs` (`ToolTraceWire`)
-   - **Observation**: Deserializes pre-envelope `{result, is_error}` tool traces from older `session.json` files into `ToolOutcome`.
-   - **Decision Needed**: Retain across alpha releases for seamless session upgrades; candidate for removal at `1.0`. (Retained per Principle #2.)
-
+1. ~~**Crash-Recovery UI for Streaming Audio Recordings (`recording_orphans` / `recording_recover`)**~~ — **Resolved:** Wired in `ui/src/audio-recorder.ts` on startup and removed from the `arch.test.mjs` exemption list.
+2. ~~**Legacy `UserSettings.anthropic` Migration Field (`settings.json` Compatibility)**~~ — **Resolved:** Removed `AnthropicOverrides` and `migrate_legacy_anthropic` ahead of `v1.0.0`.
+3. ~~**Legacy `ToolTraceWire` Snapshot Deserializer (`session.json` Compatibility)**~~ — **Resolved:** Removed `ToolTraceWire` ahead of `v1.0.0`.
 4. **Physical Relocation of Root `ui/*.ts` Engine Files into `ui/src/engine/`**
    - **Location**: `ui/{audio-manager,scheduler,sample-loader,sample-tables,soundfont-tables,query-profiler,worklet,wav-tap-worklet,polyfills}.ts`
    - **Observation**: Engine files sit at `ui/` root (inherited from upstream `strudel-rs/www/wasm-repl/`) while app chrome lives in `ui/src/`.

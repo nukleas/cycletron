@@ -305,21 +305,7 @@ impl AppState {
         crate::codex_oauth::init(&data_dir);
 
         // User settings overlay first so the rest of init sees the merged config.
-        let mut user = UserSettings::load(&data_dir);
-
-        // Migrate a pre-multiprovider plaintext API key out of settings.json.
-        if let Some(key) = user.migrate_legacy_anthropic() {
-            match crate::secrets::set_key("anthropic", &key) {
-                Ok(()) => {
-                    tracing::info!("migrated plaintext API key into secrets store");
-                    let _ = user.save(&data_dir);
-                }
-                Err(e) => {
-                    tracing::warn!("could not migrate API key into secrets store: {e}");
-                    user.anthropic.api_key = Some(key);
-                }
-            }
-        }
+        let user = UserSettings::load(&data_dir);
 
         self.session.lock().tempo = user.default_tempo();
         *self.user_settings.lock() = user;

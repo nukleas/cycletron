@@ -337,11 +337,7 @@ test('UI Tauri invoke calls match registered Rust IPC commands', () => {
         }
     }
 
-    // Commands retained pending product decision (documented in docs/architecture/TASK_POOL.md).
-    const pendingConfirmation = new Set(['recording_orphans', 'recording_recover']);
-    const uncalled = [...rustCommands].filter(
-        (cmd) => !uiCommands.has(cmd) && !pendingConfirmation.has(cmd),
-    );
+    const uncalled = [...rustCommands].filter((cmd) => !uiCommands.has(cmd));
     assert.deepStrictEqual(
         uncalled.sort(),
         [],

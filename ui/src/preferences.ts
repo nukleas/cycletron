@@ -560,8 +560,6 @@ export class PreferencesModal {
         this.llm.active = this.currentProviderId;
         return {
             llm: this.llm,
-            // Legacy block, now always empty — keys live in the secrets store.
-            anthropic: {api_key: null, model: null, max_tokens: null},
             audio: {
                 default_tempo: numOrNull(this.defaultTempo),
             },

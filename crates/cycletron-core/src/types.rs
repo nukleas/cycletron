@@ -255,11 +255,7 @@ fn clip_summary(s: String) -> String {
 /// small and must round-trip back into a valid `tool_use` on replay); the
 /// outcome's text is truncated, since large payloads (file / corpus dumps) are
 /// what would balloon per-turn input tokens if replayed verbatim.
-///
-/// Snapshots written before the envelope existed carry `result` + `is_error`
-/// instead of `outcome`; they are migrated on read (see [`ToolTraceWire`]).
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(from = "ToolTraceWire")]
 pub struct ToolTrace {
     pub id: String,
     pub name: String,
@@ -267,43 +263,6 @@ pub struct ToolTrace {
     pub outcome: ToolOutcome,
     #[serde(default)]
     pub duration_ms: u64,
-}
-
-/// On-disk shape of [`ToolTrace`]: the current `outcome` form, or the legacy
-/// `result` + `is_error` pair from snapshots saved before the envelope.
-#[derive(Deserialize)]
-struct ToolTraceWire {
-    id: String,
-    name: String,
-    input: serde_json::Value,
-    #[serde(default)]
-    outcome: Option<ToolOutcome>,
-    #[serde(default)]
-    result: String,
-    #[serde(default)]
-    is_error: bool,
-    #[serde(default)]
-    duration_ms: u64,
-}
-
-impl From<ToolTraceWire> for ToolTrace {
-    fn from(w: ToolTraceWire) -> Self {
-        let outcome = w.outcome.unwrap_or_else(|| {
-            if w.is_error {
-                ToolOutcome::failed(ToolCategory::Unknown, w.result)
-            } else {
-                let summary = w.result.lines().next().unwrap_or_default().to_string();
-                ToolOutcome::ok(summary, w.result)
-            }
-        });
-        Self {
-            id: w.id,
-            name: w.name,
-            input: w.input,
-            outcome,
-            duration_ms: w.duration_ms,
-        }
-    }
 }
 
 /// A message in the chat conversation.
@@ -414,20 +373,7 @@ mod tool_outcome_tests {
     }
 
     #[test]
-    fn legacy_trace_without_outcome_migrates_on_read() {
-        let legacy = r#"{"id":"c1","name":"save_song","input":{"name":"x"},"result":"denied","is_error":true}"#;
-        let t: ToolTrace = serde_json::from_str(legacy).unwrap();
-        assert!(!t.outcome.ok);
-        assert_eq!(t.outcome.category, Some(ToolCategory::Unknown));
-        assert_eq!(t.outcome.text, "denied");
-        assert_eq!(t.duration_ms, 0);
-
-        let legacy_ok = r#"{"id":"c2","name":"play_pattern","input":{},"result":"playing\nmore"}"#;
-        let t: ToolTrace = serde_json::from_str(legacy_ok).unwrap();
-        assert!(t.outcome.ok);
-        assert_eq!(t.outcome.summary, "playing");
-
-        // The current form round-trips through the same path.
+    fn tool_trace_round_trips() {
         let now = ToolTrace {
             id: "c3".into(),
             name: "validate_pattern".into(),

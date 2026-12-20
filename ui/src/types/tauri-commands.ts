@@ -193,12 +193,6 @@ export interface Snapshot {
     size: number;
 }
 
-export interface AnthropicOverrides {
-    api_key: string | null;
-    model: string | null;
-    max_tokens: number | null;
-}
-
 /** One provider's settings. The API key lives in the secrets store, not here. */
 export interface ProviderProfile {
     /** Wire codec: "anthropic", "openai" (OpenAI-compatible), or "codex". */
@@ -322,8 +316,6 @@ export interface ProviderTestResult {
 export interface UserSettings {
     schema_version?: number;
     llm: LlmSettings;
-    /** Legacy single-provider block; migrated into `llm` + secrets store on launch. */
-    anthropic: AnthropicOverrides;
     audio: AudioOverrides;
     updater: UpdaterSettings;
     notifications: NotificationSettings;

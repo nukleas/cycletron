@@ -179,22 +179,6 @@ mod tests {
         assert_eq!(t.outcome.text, "INVALID: x");
         assert_eq!(t.duration_ms, 7);
 
-        // A snapshot written before the envelope existed still restores; its
-        // traces are migrated into envelopes on read.
-        let legacy = r#"{
-            "file_path": null, "code": "", "bpm": 100.0,
-            "saved_at": "2026-01-01T00:00:00Z",
-            "messages": [{
-                "id": "m", "role": "assistant", "content": "", "timestamp": "2026-01-01T00:00:00Z",
-                "tools": [{"id": "c", "name": "play_pattern", "input": {}, "result": "NOT PLAYED — x", "is_error": false}]
-            }]
-        }"#;
-        std::fs::write(snapshot_path(&dir), legacy).unwrap();
-        let back = read_snapshot(&dir).expect("legacy snapshot must still load");
-        let t = &back.messages[0].tools[0];
-        assert!(t.outcome.ok);
-        assert_eq!(t.outcome.summary, "NOT PLAYED — x");
-
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -25,12 +25,6 @@ pub struct UserSettings {
     /// profiles). API keys are NOT stored here — they live in the OS keychain.
     #[serde(default)]
     pub llm: LlmSettings,
-    /// Legacy single-provider Anthropic block. Kept only so the pre-multiprovider
-    /// plaintext key/model can be migrated into `llm` + the keychain on first
-    /// launch; new writes go through `llm` and the keychain. See
-    /// [`UserSettings::migrate_legacy_anthropic`].
-    #[serde(default)]
-    pub anthropic: AnthropicOverrides,
     #[serde(default)]
     pub audio: AudioOverrides,
     #[serde(default)]
@@ -213,19 +207,6 @@ impl Default for EditorSettings {
     }
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct AnthropicOverrides {
-    /// API key. `None` means fall back to `ANTHROPIC_API_KEY` env var.
-    #[serde(default)]
-    pub api_key: Option<String>,
-    /// Model id. `None` means use the bundled default.
-    #[serde(default)]
-    pub model: Option<String>,
-    /// Max tokens per response. `None` means use the bundled default.
-    #[serde(default)]
-    pub max_tokens: Option<u32>,
-}
-
 // ---------------------------------------------------------------------------
 // Multi-provider LLM settings
 // ---------------------------------------------------------------------------
@@ -383,7 +364,6 @@ impl Default for UserSettings {
         Self {
             schema_version: SETTINGS_SCHEMA_VERSION,
             llm: LlmSettings::default(),
-            anthropic: AnthropicOverrides::default(),
             audio: AudioOverrides::default(),
             updater: UpdaterSettings::default(),
             notifications: NotificationSettings::default(),
@@ -433,34 +413,6 @@ impl UserSettings {
         crate::fs_util::write_json_atomic(&app_data_dir.join(SETTINGS_FILE), &stamped)
     }
 
-    /// Migrate the pre-multiprovider `anthropic` block into the new `llm` model
-    /// plus the OS keychain. Returns the plaintext API key that should be moved
-    /// into the keychain (the caller stores it, since keychain access lives in
-    /// the app crate). Mutates `self`: blanks the legacy key/model/max_tokens
-    /// and seeds the `anthropic` provider profile from any legacy overrides.
-    /// Idempotent — a second run finds nothing to migrate and returns `None`.
-    pub fn migrate_legacy_anthropic(&mut self) -> Option<String> {
-        let key = self.anthropic.api_key.take().filter(|k| !k.is_empty());
-        let legacy_model = self.anthropic.model.take().filter(|m| !m.is_empty());
-        let legacy_max_tokens = self.anthropic.max_tokens.take();
-
-        if legacy_model.is_some() || legacy_max_tokens.is_some() {
-            let profile = self
-                .llm
-                .providers
-                .entry("anthropic".to_string())
-                .or_insert_with(|| builtin_profile("anthropic").expect("anthropic preset exists"));
-            if let Some(model) = legacy_model {
-                profile.model = model;
-            }
-            if let Some(max_tokens) = legacy_max_tokens {
-                profile.max_tokens = max_tokens;
-            }
-        }
-
-        key
-    }
-
     /// Effective default tempo in BPM (`audio.default_tempo` or [`DEFAULT_TEMPO`]).
     pub fn default_tempo(&self) -> f64 {
         self.audio.default_tempo.unwrap_or(DEFAULT_TEMPO)
@@ -500,28 +452,6 @@ mod tests {
             providers: BTreeMap::new(),
         };
         assert_eq!(llm.active_profile().codec, "anthropic");
-    }
-
-    #[test]
-    fn migrate_moves_key_and_seeds_profile() {
-        let mut s = UserSettings::default();
-        s.anthropic.api_key = Some("sk-legacy".to_string());
-        s.anthropic.model = Some("claude-opus-4-8".to_string());
-        s.anthropic.max_tokens = Some(12345);
-
-        let key = s.migrate_legacy_anthropic();
-        assert_eq!(key.as_deref(), Some("sk-legacy"));
-        // Legacy fields blanked.
-        assert!(s.anthropic.api_key.is_none());
-        assert!(s.anthropic.model.is_none());
-        assert!(s.anthropic.max_tokens.is_none());
-        // Anthropic profile seeded from the legacy overrides.
-        let p = &s.llm.providers["anthropic"];
-        assert_eq!(p.model, "claude-opus-4-8");
-        assert_eq!(p.max_tokens, 12345);
-
-        // Idempotent: a second run finds nothing to migrate.
-        assert!(s.migrate_legacy_anthropic().is_none());
     }
 
     #[test]
