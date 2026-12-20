@@ -4,6 +4,20 @@ Each release's notes, newest first. Add to `Unreleased` as changes land; `script
 
 ## Unreleased
 
+### Editor
+- **Hap-verified pattern simplification.** The **Simplify** modal and live hints compact repeats, inline periodic/weighted runs, templates, and chains with pinpoint diff previews, plus opt-in scale inference and degree conversion—verified so playback stays identical.
+
+### Web player
+- **Shareable pattern links.** Click **Share** in `/play/` to encode the current pattern into a `#code=…` link and copy it to the clipboard; opening a shared link loads the pattern ready to play. Added a **Download** link to the desktop app in the web header.
+
+### Shows and rendering
+- **Long multi-song renders no longer fail partway through.** Reusing WASM memory across chunks, caching decoded song audio, and pipelining frames into ffmpeg fix the `Length out of range of buffer` failure on 25+ minute shows. Debug dev-server checks now try every resolved `localhost` address.
+
+### Assistant and reliability
+- Eliminated groove false positives in pattern critique and added remix/clutter guidance.
+- Raised the macOS minimum version to **13.3 (Ventura)** with automated browser-compatibility linting and matching Vite build targets.
+- Removed pre-1.0 alpha migration shims and updated Cargo and npm dependencies.
+
 ## 1.0.0-rc.1 (2026-12-02)
 
 ### Editor
