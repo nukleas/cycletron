@@ -7,8 +7,9 @@
  *   - tauri://drag-drop    (final — contains paths)
  */
 
-import {isTauri} from './tauri.js';
+import {invoke, isTauri} from './tauri.js';
 import {fileManager, isShowPath} from './file-manager.js';
+import {fileExplorer} from './file-explorer.js';
 import {packImport} from './pack-import.js';
 import {midiLab} from './midi-lab.js';
 import {diag} from './diagnostics.js';
@@ -84,16 +85,43 @@ function handleDrop(paths: string[]): void {
         void fileManager.openPath(strudel);
         return;
     }
-    // A sample pack: a .zip, or a dropped folder. Extensionless paths go to the
-    // importer too — the backend can tell a folder from a stray file and says
-    // so precisely, which beats a generic "unsupported" toast.
-    const pack = paths.find(p => ZIP_EXT.test(p)) ?? paths.find(p => NO_EXT.test(p));
-    if (pack) {
-        flash(`Reading ${basename(pack)}…`);
-        void packImport.openFromPath(pack);
+    const zip = paths.find(p => ZIP_EXT.test(p));
+    if (zip) {
+        flash(`Reading ${basename(zip)}…`);
+        void packImport.openFromPath(zip);
+        return;
+    }
+    const folderPath = paths.find(p => NO_EXT.test(p));
+    if (folderPath) {
+        void handleDroppedFolder(folderPath);
         return;
     }
     flash(`Unsupported file. Drop .strudel, .js, .show.toml, .mid, a .zip sample pack, or a folder.`);
+}
+
+async function handleDroppedFolder(folderPath: string): Promise<void> {
+    let kind: 'pack' | 'workspace_folder' | 'other';
+    try {
+        kind = await invoke<'pack' | 'workspace_folder' | 'other'>('classify_dropped_path', {path: folderPath});
+    } catch (e: any) {
+        void diag('warn', 'drag-drop', `classify_dropped_path failed: ${e?.message ?? e}`);
+        flash(`Could not inspect ${basename(folderPath)}.`);
+        return;
+    }
+    if (kind === 'workspace_folder') {
+        fileExplorer.expandPanel();
+        const added = await fileExplorer.addFolderPath(folderPath);
+        if (added) {
+            flash(`Added folder ${basename(folderPath)}`);
+        }
+        return;
+    }
+    if (kind === 'pack') {
+        flash(`Reading ${basename(folderPath)}…`);
+        await packImport.openFromPath(folderPath);
+        return;
+    }
+    flash(`Unsupported item. Drop .strudel, .js, .show.toml, .mid, a .zip sample pack, or a folder.`);
 }
 
 

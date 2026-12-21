@@ -689,7 +689,7 @@ struct Render {
     show_text: String,
     show_dir: PathBuf,
     show_root: PathBuf,
-    library_root: PathBuf,
+    workspace_roots: Vec<PathBuf>,
     home: PathBuf,
     cache: PathBuf,
     /// Active sample set id and its resolved manifests (plus enabled pack banks), for exports.
@@ -857,7 +857,13 @@ impl Render {
             .map(|d| d.join("cycletron").join("performance"))
             .unwrap_or_else(|_| home.join(".cache").join("cycletron").join("performance"));
         let data_dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
-        let library_root = crate::library::LibrarySettings::load_or_default(&data_dir).root;
+        let lib_settings = crate::library::LibrarySettings::load_or_default(&data_dir);
+        let library_root = lib_settings.root.clone();
+        let mut workspace_roots = Vec::with_capacity(1 + lib_settings.folders.len());
+        if !lib_settings.root.as_os_str().is_empty() {
+            workspace_roots.push(lib_settings.root);
+        }
+        workspace_roots.extend(lib_settings.folders);
         let show_root = show_pack(&flags.show)?
             .map(|(d, _)| d)
             .unwrap_or_else(|| show_dir.clone());
@@ -881,7 +887,7 @@ impl Render {
             show_text,
             show_dir,
             show_root,
-            library_root,
+            workspace_roots,
             home,
             cache,
             sample_set_id,
@@ -1098,7 +1104,7 @@ fn validate_show_song_paths(
     source: &Path,
     performance_dir: Option<&Path>,
     show_root: &Path,
-    library_root: &Path,
+    workspace_roots: &[PathBuf],
 ) -> Result<(), String> {
     let is_song_ext = source
         .extension()
@@ -1112,7 +1118,7 @@ fn validate_show_song_paths(
     }
     let in_bounds = |p: &Path| {
         (!show_root.as_os_str().is_empty() && crate::library::within(show_root, p))
-            || (!library_root.as_os_str().is_empty() && crate::library::within(library_root, p))
+            || crate::library::within_any(workspace_roots, p).is_some()
     };
     if !in_bounds(source) {
         return Err(format!(
@@ -1243,7 +1249,7 @@ async fn render_songs(
     let sample_set_id = render.sample_set_id.clone();
     let samples = render.samples.clone();
     let show_root = render.show_root.clone();
-    let library_root = render.library_root.clone();
+    let workspace_roots = render.workspace_roots.clone();
     let fresh = render.flags.fresh;
     let progress = render.flags.progress;
     let plans = tauri::async_runtime::spawn_blocking(move || -> Result<Vec<SongPlan>, String> {
@@ -1255,7 +1261,7 @@ async fn render_songs(
                     let sample_set_id = sample_set_id.as_str();
                     let samples = &samples;
                     let show_root = show_root.as_path();
-                    let library_root = library_root.as_path();
+                    let workspace_roots = workspace_roots.as_slice();
                     scope.spawn(move || -> Result<SongPlan, String> {
                         let source = PathBuf::from(&song.source);
                         let explicit_perf = song.performance.as_deref().map(PathBuf::from);
@@ -1263,7 +1269,7 @@ async fn render_songs(
                             &source,
                             explicit_perf.as_deref(),
                             show_root,
-                            library_root,
+                            workspace_roots,
                         )?;
                         let dir = match explicit_perf {
                             Some(dir) => dir,
@@ -2266,22 +2272,25 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let show_root = tmp.path().join("show_dir");
         let lib_root = tmp.path().join("library");
+        let ext_root = tmp.path().join("attached_set");
         let outside = tmp.path().join("outside");
         std::fs::create_dir_all(&show_root).unwrap();
         std::fs::create_dir_all(&lib_root).unwrap();
+        std::fs::create_dir_all(&ext_root).unwrap();
         std::fs::create_dir_all(&outside).unwrap();
 
+        let roots = vec![lib_root.clone(), ext_root.clone()];
         let ok_song = show_root.join("track.strudel");
         let lib_song = lib_root.join("set.js");
+        let ext_song = ext_root.join("live.strudel");
         let bad_outside = outside.join("track.strudel");
         let bad_ext = show_root.join("secret.toml");
 
-        assert!(super::validate_show_song_paths(&ok_song, None, &show_root, &lib_root).is_ok());
-        assert!(super::validate_show_song_paths(&lib_song, None, &show_root, &lib_root).is_ok());
-        assert!(
-            super::validate_show_song_paths(&bad_outside, None, &show_root, &lib_root).is_err()
-        );
-        assert!(super::validate_show_song_paths(&bad_ext, None, &show_root, &lib_root).is_err());
+        assert!(super::validate_show_song_paths(&ok_song, None, &show_root, &roots).is_ok());
+        assert!(super::validate_show_song_paths(&lib_song, None, &show_root, &roots).is_ok());
+        assert!(super::validate_show_song_paths(&ext_song, None, &show_root, &roots).is_ok());
+        assert!(super::validate_show_song_paths(&bad_outside, None, &show_root, &roots).is_err());
+        assert!(super::validate_show_song_paths(&bad_ext, None, &show_root, &roots).is_err());
 
         assert!(super::validate_performance_audio_path(&show_root, "mix.wav").is_ok());
         assert!(super::validate_performance_audio_path(&show_root, "../escape.wav").is_err());

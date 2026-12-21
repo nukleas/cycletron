@@ -8,6 +8,7 @@
  */
 
 import {fileManager} from './file-manager.js';
+import {fileExplorer} from './file-explorer.js';
 import {midiLab} from './midi-lab.js';
 import {videoRender} from './show/render-video.js';
 import {diag} from './diagnostics.js';
@@ -169,6 +170,7 @@ class FileMenuButton {
         return [
             {label: 'New', hint: '⌘N', run: () => fileManager.newFile()},
             {label: 'Open File…', hint: '⌘O', run: () => fileManager.openFile()},
+            ...(isTauri ? [{label: 'Add Folder…', run: () => fileExplorer.promptAddFolder()}] : []),
             {
                 label: 'Open Recent',
                 submenu: async () => this.buildRecentSubmenu(),

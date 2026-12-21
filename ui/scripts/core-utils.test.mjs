@@ -28,6 +28,8 @@ const {MidiPads} = await server.ssrLoadModule('/src/midi-pads.ts');
 const {MidiCapture} = await server.ssrLoadModule('/src/midi-capture.ts');
 const {deviceSignature} = await server.ssrLoadModule('/src/midi-input.ts');
 const {findMatchingToolRow} = await server.ssrLoadModule('/src/ai-tool-row.ts');
+const {WEB_LIBRARY_ROOT, webCommand} = await server.ssrLoadModule('/src/web-backend.ts');
+const {depthFromRoot, isSameOrWithin, parentDirOf, resolveOwningRoot} = await server.ssrLoadModule('/src/file-explorer.ts');
 
 test('scoreText ranks exact > prefix > substring > subtitle > subsequence > miss', () => {
     const exact = scoreText('Save', '', 'save');
@@ -323,4 +325,27 @@ test('findMatchingToolRow handles special characters and prefers unfinished rows
     assert.equal(findMatchingToolRow(container, 'call_"1"]\\x'), pending);
     assert.equal(findMatchingToolRow({querySelectorAll: () => [finished]}, 'call_"1"]\\x'), finished);
     assert.equal(findMatchingToolRow(container, 'missing'), null);
+});
+
+test('web-backend get_workspace_roots returns read-only library root with empty attached folders', async () => {
+    const roots = await webCommand('get_workspace_roots');
+    assert.deepEqual(roots, {library_root: WEB_LIBRARY_ROOT, folders: []});
+});
+
+test('multi-root explorer path helpers guard sibling prefixes, nested roots, and Windows roots', () => {
+    assert.equal(isSameOrWithin('/Users/me/Song', '/Users/me/Songs/a.strudel'), false);
+    assert.equal(isSameOrWithin('/Users/me/Songs/', '/Users/me/Songs/a.strudel'), true);
+    assert.equal(isSameOrWithin('C:\\Music\\Set', 'C:\\Music\\Set\\opener.strudel'), true);
+    assert.equal(isSameOrWithin('C:\\Music\\Set', 'C:\\Music\\Setlist\\opener.strudel'), false);
+
+    const roots = ['/Users/me/Music', '/Users/me/Music/Cycletron'];
+    assert.equal(resolveOwningRoot('/Users/me/Music/Cycletron/Demos/a.strudel', roots), '/Users/me/Music/Cycletron');
+    assert.equal(resolveOwningRoot('/Users/me/Music/Album/track1.strudel', roots), '/Users/me/Music');
+    assert.equal(resolveOwningRoot('/tmp/outside.strudel', roots), null);
+
+    assert.equal(parentDirOf('/Users/me/Music/a.strudel'), '/Users/me/Music');
+    assert.equal(parentDirOf('/top'), '/');
+    assert.equal(parentDirOf('C:\\Set'), 'C:\\');
+    assert.equal(depthFromRoot('/Users/me/Music/Sub/Deep', '/Users/me/Music'), 2);
+    assert.equal(depthFromRoot('/Users/me/Music', '/Users/me/Music'), 0);
 });

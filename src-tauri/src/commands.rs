@@ -242,7 +242,7 @@ pub(crate) fn is_launchable_file(path: &Path) -> bool {
 }
 
 fn check_song_read_allowed(state: &AppState, pb: &Path) -> Result<(), String> {
-    if library::within(&state.library_root(), pb) {
+    if state.is_within_workspace(pb) {
         return Ok(());
     }
     if !has_song_extension(pb) {
@@ -261,7 +261,7 @@ fn check_song_read_allowed(state: &AppState, pb: &Path) -> Result<(), String> {
 }
 
 fn check_write_allowed(state: &AppState, pb: &Path) -> Result<(), String> {
-    if library::within(&state.library_root(), pb) || state.is_write_authorized(pb) {
+    if state.is_within_workspace(pb) || state.is_write_authorized(pb) {
         Ok(())
     } else {
         Err(format!(
@@ -454,13 +454,15 @@ pub fn read_song(path: String, state: State<'_, AppState>) -> Result<FileDoc, St
 pub fn read_text(path: String, state: State<'_, AppState>) -> Result<String, String> {
     show_file(&path)?;
     let pb = PathBuf::from(&path);
-    if !library::within(&state.library_root(), &pb) && !state.is_read_authorized(&pb) {
+    if !state.is_within_workspace(&pb) && !state.is_read_authorized(&pb) {
         return Err(format!(
             "{} is outside the library — open it with File → Open first",
             pb.display()
         ));
     }
-    std::fs::read_to_string(&pb).map_err(|e| format!("read {path}: {e}"))
+    let text = std::fs::read_to_string(&pb).map_err(|e| format!("read {path}: {e}"))?;
+    *state.active_show_path.lock() = Some(pb);
+    Ok(text)
 }
 
 /// A built visualizer pack found in the library, ready to load.
@@ -516,7 +518,9 @@ pub fn write_text(path: String, text: String, state: State<'_, AppState>) -> Res
     show_file(&path)?;
     let pb = PathBuf::from(&path);
     check_write_allowed(&state, &pb)?;
-    files::write_text(&pb, &text).map_err(|e| format!("write {path}: {e}"))
+    files::write_text(&pb, &text).map_err(|e| format!("write {path}: {e}"))?;
+    *state.active_show_path.lock() = Some(pb);
+    Ok(())
 }
 
 /// The raw read and write commands serve show files only.
@@ -609,7 +613,7 @@ pub fn new_file(state: State<'_, AppState>) -> Result<(), String> {
 /// The session's file: the backend owns this, the frontend mirrors it. Sent
 /// back from `get_current_file` and pushed as `current-file-changed` whenever
 /// the backend moves it on its own (a delete or rename in the library).
-#[derive(Clone, serde::Serialize)]
+#[derive(Debug, Clone, serde::Serialize)]
 pub struct CurrentFile {
     pub path: Option<String>,
     pub name: Option<String>,
@@ -827,16 +831,15 @@ pub fn save_midi_to_library(
     let opts = build_import_options(options)?;
     let result = midi::convert_file(&pb, &opts).map_err(|e| format!("midi import: {e:#}"))?;
 
-    let root = state.library_root();
     let dir = match target_dir.as_deref() {
         Some(d) if !d.is_empty() => {
             let candidate = PathBuf::from(d);
-            if !library::within(&root, &candidate) {
+            if !state.is_within_workspace(&candidate) {
                 return Err(format!("{} is outside the library", candidate.display()));
             }
             candidate
         }
-        _ => root.clone(),
+        _ => state.library_root(),
     };
     library::ensure_root_exists(&dir).map_err(|e| e.to_string())?;
 
@@ -930,53 +933,301 @@ pub fn session_redo(state: State<'_, AppState>) -> Option<String> {
 // User library (file explorer)
 // ---------------------------------------------------------------------------
 
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct WorkspaceFolder {
+    pub path: String,
+    pub name: String,
+    pub available: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct WorkspaceRoots {
+    pub library_root: String,
+    pub folders: Vec<WorkspaceFolder>,
+}
+
+const ROOT_MUTATION_DENIED: &str =
+    "cannot delete or rename a root folder — remove it from the list instead";
+const FOLDER_AUTH_REQUIRED: &str =
+    "Folder selection must be authorized via the file picker or drag-and-drop";
+
+pub(crate) fn build_workspace_roots(state: &AppState) -> WorkspaceRoots {
+    let library_root = state.library_root().to_string_lossy().into_owned();
+    let folders = state
+        .attached_folders()
+        .into_iter()
+        .map(|folder| {
+            let name = folder
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .filter(|n| !n.is_empty())
+                .unwrap_or_else(|| folder.to_string_lossy().into_owned());
+            let available = folder.is_dir();
+            WorkspaceFolder {
+                path: folder.to_string_lossy().into_owned(),
+                name,
+                available,
+            }
+        })
+        .collect();
+    WorkspaceRoots {
+        library_root,
+        folders,
+    }
+}
+
+/// Return the primary library root and all attached workspace folders.
+#[tauri::command]
+pub fn get_workspace_roots(state: State<'_, AppState>) -> Result<WorkspaceRoots, String> {
+    Ok(build_workspace_roots(&state))
+}
+
+pub(crate) fn add_workspace_folder_inner(
+    state: &AppState,
+    path: &str,
+) -> Result<(WorkspaceRoots, bool), String> {
+    let pb = PathBuf::from(path);
+    if pb.as_os_str().is_empty() {
+        return Err("Choose a folder to add.".into());
+    }
+    if !library::within(&state.library_root(), &pb) && !state.is_read_authorized(&pb) {
+        return Err(FOLDER_AUTH_REQUIRED.into());
+    }
+    if !pb.is_dir() {
+        return Err(format!("{} is not an existing folder.", pb.display()));
+    }
+    let norm_pb = library::normalize_path(&pb)
+        .ok_or_else(|| format!("Could not resolve folder {}.", pb.display()))?;
+
+    let mut changed = false;
+    {
+        let mut lib = state.library.lock();
+        let matches_root =
+            lib.root == norm_pb || library::normalize_path(&lib.root).as_ref() == Some(&norm_pb);
+        let already_attached = lib
+            .folders
+            .iter()
+            .any(|f| f == &norm_pb || library::normalize_path(f).as_ref() == Some(&norm_pb));
+        if !matches_root && !already_attached {
+            lib.folders.push(norm_pb);
+            lib.sanitize_folders();
+            if let Some(dir) = state.app_data_dir() {
+                lib.save(&dir)
+                    .map_err(|e| format!("Could not save folder list: {e}"))?;
+            }
+            changed = true;
+        }
+    }
+    Ok((build_workspace_roots(state), changed))
+}
+
+/// Attach an existing folder to the File Explorer workspace without creating
+/// or writing any files inside it.
+#[tauri::command]
+pub fn add_workspace_folder(
+    path: String,
+    state: State<'_, AppState>,
+    app_handle: tauri::AppHandle,
+) -> Result<WorkspaceRoots, String> {
+    let (roots, changed) = add_workspace_folder_inner(&state, &path)?;
+    if changed {
+        let _ = app_handle.emit("library-changed", &path);
+    }
+    Ok(roots)
+}
+
+pub(crate) fn remove_workspace_folder_inner(
+    state: &AppState,
+    path: &str,
+) -> Result<(WorkspaceRoots, bool), String> {
+    let pb = PathBuf::from(path);
+    let norm_pb = library::normalize_path(&pb);
+    let mut changed = false;
+    {
+        let mut lib = state.library.lock();
+        let before = lib.folders.len();
+        lib.folders.retain(|entry| {
+            !(entry == &pb || (norm_pb.is_some() && library::normalize_path(entry) == norm_pb))
+        });
+        if lib.folders.len() != before {
+            if let Some(dir) = state.app_data_dir() {
+                lib.save(&dir)
+                    .map_err(|e| format!("Could not save folder list: {e}"))?;
+            }
+            changed = true;
+        }
+    }
+    Ok((build_workspace_roots(state), changed))
+}
+
+/// Detach a folder from the workspace list while leaving all files on disk intact.
+#[tauri::command]
+pub fn remove_workspace_folder(
+    path: String,
+    state: State<'_, AppState>,
+    app_handle: tauri::AppHandle,
+) -> Result<WorkspaceRoots, String> {
+    let (roots, changed) = remove_workspace_folder_inner(&state, &path)?;
+    if changed {
+        let _ = app_handle.emit("library-changed", &path);
+    }
+    Ok(roots)
+}
+
+pub(crate) fn classify_dropped_path_inner(state: &AppState, path: &str) -> Result<String, String> {
+    let pb = PathBuf::from(path);
+    if !state.is_within_workspace(&pb) && !state.is_read_authorized(&pb) {
+        return Err(FOLDER_AUTH_REQUIRED.into());
+    }
+    if !pb.is_dir() {
+        return Ok("other".into());
+    }
+    if pb.join("pack.json").is_file() {
+        return Ok("pack".into());
+    }
+
+    const MAX_SCAN_DEPTH: usize = 2;
+    const MAX_SCAN_ENTRIES: usize = 200;
+    const SKIP_DIRS: &[&str] = &["node_modules", "target", "dist"];
+
+    let mut queue = std::collections::VecDeque::new();
+    queue.push_back((pb, 0usize));
+    let mut entries_read = 0usize;
+
+    while let Some((dir, depth)) = queue.pop_front() {
+        let Ok(rd) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in rd.flatten() {
+            if entries_read >= MAX_SCAN_ENTRIES {
+                break;
+            }
+            entries_read += 1;
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.starts_with('.') {
+                continue;
+            }
+            let Ok(ft) = entry.file_type() else {
+                continue;
+            };
+            if ft.is_symlink() {
+                continue;
+            }
+            if ft.is_file() {
+                let lower = name.to_ascii_lowercase();
+                if lower.ends_with(".strudel") || lower.ends_with(".show.toml") {
+                    return Ok("workspace_folder".into());
+                }
+            } else if ft.is_dir() && depth + 1 < MAX_SCAN_DEPTH {
+                if SKIP_DIRS.iter().any(|d| name.eq_ignore_ascii_case(d)) {
+                    continue;
+                }
+                queue.push_back((entry.path(), depth + 1));
+            }
+        }
+        if entries_read >= MAX_SCAN_ENTRIES {
+            break;
+        }
+    }
+    Ok("pack".into())
+}
+
+/// Classify a dropped path as `"pack"`, `"workspace_folder"`, or `"other"`.
+#[tauri::command]
+pub fn classify_dropped_path(path: String, state: State<'_, AppState>) -> Result<String, String> {
+    classify_dropped_path_inner(&state, &path)
+}
+
 /// Return the current library root as a string.
 #[tauri::command]
 pub fn get_library_root(state: State<'_, AppState>) -> Result<String, String> {
     Ok(state.library_root().to_string_lossy().into_owned())
 }
 
-/// Change the library root and persist the new setting.
-/// Initializes the folder the same way as first launch: create + seed `Demos/`.
-#[tauri::command]
-pub fn set_library_root(
-    path: String,
-    state: State<'_, AppState>,
-    app_handle: tauri::AppHandle,
+pub(crate) fn set_library_root_inner(
+    state: &AppState,
+    path: &str,
+    seed_demos: Option<bool>,
 ) -> Result<String, String> {
-    let pb = PathBuf::from(&path);
-    library::prepare_root(&pb)?;
+    let pb = PathBuf::from(path);
+    if pb.as_os_str().is_empty() {
+        return Err("Choose a folder for the library.".into());
+    }
+    let is_default = state.app_data_dir().is_some_and(|d| {
+        let def = library::default_root(&d);
+        pb == def
+            || (library::normalize_path(&pb).is_some()
+                && library::normalize_path(&pb) == library::normalize_path(&def))
+    });
+    if !state.is_within_workspace(&pb) && !state.is_read_authorized(&pb) && !is_default {
+        return Err(FOLDER_AUTH_REQUIRED.into());
+    }
+    let seed = seed_demos.unwrap_or(false) || pb.join(".cycletron-demos").is_file() || is_default;
+    library::prepare_root_with_options(&pb, seed)?;
     {
         let mut lib = state.library.lock();
         lib.root = pb.clone();
+        lib.sanitize_folders();
         if let Some(dir) = state.app_data_dir()
             && let Err(e) = lib.save(&dir)
         {
             tracing::warn!("persist library settings: {e}");
         }
     }
-    let _ = app_handle.emit("library-changed", &path);
     Ok(pb.to_string_lossy().into_owned())
 }
 
-/// List a directory inside the library. Defaults to the library root when
-/// `path` is `None`.
+/// Change the library root and persist the new setting.
+/// Seeds `Demos/` only when requested, when resetting to the default app-data
+/// library, or when the chosen folder already has `.cycletron-demos`.
+#[tauri::command]
+pub fn set_library_root(
+    path: String,
+    seed_demos: Option<bool>,
+    state: State<'_, AppState>,
+    app_handle: tauri::AppHandle,
+) -> Result<String, String> {
+    let saved = set_library_root_inner(&state, &path, seed_demos)?;
+    let _ = app_handle.emit("library-changed", &path);
+    Ok(saved)
+}
+
+pub(crate) fn list_library_inner(
+    state: &AppState,
+    path: Option<&str>,
+) -> Result<Vec<DirEntry>, String> {
+    match path.filter(|p| !p.is_empty()) {
+        None => {
+            let root = state.library_root();
+            library::ensure_root_exists(&root).map_err(|e| e.to_string())?;
+            if !library::within(&root, &root) {
+                return Err(format!("{} is outside the library", root.display()));
+            }
+            library::list_dir(&root).map_err(|e| format!("list {}: {e}", root.display()))
+        }
+        Some(p) => {
+            let target = PathBuf::from(p);
+            if !state.is_within_workspace(&target) {
+                return Err(format!("{} is outside the library", target.display()));
+            }
+            library::list_dir(&target).map_err(|e| format!("list {}: {e}", target.display()))
+        }
+    }
+}
+
+/// List a directory inside the workspace. Defaults to the primary library root
+/// when `path` is `None`.
 #[tauri::command]
 pub fn list_library(
     path: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<Vec<DirEntry>, String> {
-    let root = state.library_root();
-    library::ensure_root_exists(&root).map_err(|e| e.to_string())?;
+    list_library_inner(&state, path.as_deref())
+}
 
-    let target = match path.as_deref() {
-        Some(p) if !p.is_empty() => PathBuf::from(p),
-        _ => root.clone(),
-    };
-    if !library::within(&root, &target) {
-        return Err(format!("{} is outside the library", target.display()));
-    }
-    library::list_dir(&target).map_err(|e| format!("list {}: {e}", target.display()))
+pub(crate) fn create_library_folder_inner(state: &AppState, path: &str) -> Result<(), String> {
+    let target = guard_workspace_path(state, path)?;
+    library::create_dir(&target).map_err(|e| format!("mkdir {}: {e}", target.display()))
 }
 
 #[tauri::command]
@@ -985,25 +1236,54 @@ pub fn create_library_folder(
     state: State<'_, AppState>,
     app_handle: tauri::AppHandle,
 ) -> Result<(), String> {
-    let target = guard_path(&state, &path)?;
-    library::create_dir(&target).map_err(|e| format!("mkdir {}: {e}", target.display()))?;
+    create_library_folder_inner(&state, &path)?;
     let _ = app_handle.emit("library-changed", &path);
     Ok(())
 }
 
-/// Every song in the library, as absolute paths: what a show's `source` can name.
+pub(crate) fn collect_workspace_songs(roots: &[PathBuf]) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for root in roots {
+        if !root.is_dir() {
+            continue;
+        }
+        for s in crate::library_index::LibraryIndex::build(root).songs {
+            let full = root.join(s.rel_path);
+            let key = library::normalize_path(&full).unwrap_or_else(|| full.clone());
+            if seen.insert(key) {
+                out.push(full.to_string_lossy().into_owned());
+            }
+        }
+    }
+    out
+}
+
+/// Every song across all available workspace roots, as absolute paths: what a
+/// show's `source` can name.
 #[tauri::command]
 pub async fn list_library_songs(state: State<'_, AppState>) -> Result<Vec<String>, String> {
-    let root = state.library_root();
-    tauri::async_runtime::spawn_blocking(move || {
-        crate::library_index::LibraryIndex::build(&root)
-            .songs
-            .into_iter()
-            .map(|s| root.join(s.rel_path).to_string_lossy().into_owned())
-            .collect()
-    })
-    .await
-    .map_err(|e| e.to_string())
+    let roots = state.workspace_roots();
+    tauri::async_runtime::spawn_blocking(move || collect_workspace_songs(&roots))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+pub(crate) fn create_library_file_inner(
+    state: &AppState,
+    path: &str,
+    bpm: Option<f64>,
+    text: Option<&str>,
+) -> Result<(), String> {
+    let target = guard_workspace_path(state, path)?;
+    if target.exists() {
+        return Err(format!("{} already exists", target.display()));
+    }
+    match text {
+        Some(text) => files::write_text(&target, text),
+        None => files::write_file(&target, "", bpm),
+    }
+    .map_err(|e| format!("write {}: {e}", target.display()))
 }
 
 /// Create a new file. With `text` (a show file), writes it as is; otherwise
@@ -1017,17 +1297,53 @@ pub fn create_library_file(
     state: State<'_, AppState>,
     app_handle: tauri::AppHandle,
 ) -> Result<(), String> {
-    let target = guard_path(&state, &path)?;
-    if target.exists() {
-        return Err(format!("{} already exists", target.display()));
-    }
-    match text {
-        Some(text) => files::write_text(&target, &text),
-        None => files::write_file(&target, "", bpm),
-    }
-    .map_err(|e| format!("write {}: {e}", target.display()))?;
+    create_library_file_inner(&state, &path, bpm, text.as_deref())?;
     let _ = app_handle.emit("library-changed", &path);
     Ok(())
+}
+
+pub(crate) fn delete_library_path_inner(
+    state: &AppState,
+    path: &str,
+) -> Result<Option<CurrentFile>, String> {
+    if state.is_workspace_root(Path::new(path)) {
+        return Err(ROOT_MUTATION_DENIED.to_string());
+    }
+    let target = guard_workspace_path(state, path)?;
+    if state.is_workspace_root(&target) {
+        return Err(ROOT_MUTATION_DENIED.to_string());
+    }
+    let norm_target = library::normalize_path(&target);
+    library::delete_path(&target).map_err(|e| format!("delete {}: {e}", target.display()))?;
+    {
+        let mut active_show = state.active_show_path.lock();
+        let show_hit = active_show.as_deref().is_some_and(|p| {
+            p.starts_with(&target)
+                || (norm_target.is_some()
+                    && library::normalize_path(p)
+                        .is_some_and(|np| np.starts_with(norm_target.as_deref().unwrap())))
+        });
+        if show_hit {
+            *active_show = None;
+        }
+    }
+    // The open file went with it (or with its folder): the buffer stays in
+    // the editor as an unsaved document.
+    let moved = {
+        let mut session = state.session.lock();
+        let hit = session.file_path.as_deref().is_some_and(|p| {
+            p.starts_with(&target)
+                || (norm_target.is_some()
+                    && library::normalize_path(p)
+                        .is_some_and(|np| np.starts_with(norm_target.as_deref().unwrap())))
+        });
+        if hit {
+            session.file_path = None;
+            session.last_saved_snapshot = None;
+        }
+        hit.then(|| current_file(&session))
+    };
+    Ok(moved)
 }
 
 #[tauri::command]
@@ -1036,31 +1352,64 @@ pub fn delete_library_path(
     state: State<'_, AppState>,
     app_handle: tauri::AppHandle,
 ) -> Result<(), String> {
-    let target = guard_path(&state, &path)?;
-    let root = state.library_root();
-    if target == root {
-        return Err("cannot delete the library root".to_string());
-    }
-    library::delete_path(&target).map_err(|e| format!("delete {}: {e}", target.display()))?;
-    // The open file went with it (or with its folder): the buffer stays in
-    // the editor as an unsaved document.
-    let moved = {
-        let mut session = state.session.lock();
-        let hit = session
-            .file_path
-            .as_deref()
-            .is_some_and(|p| p.starts_with(&target));
-        if hit {
-            session.file_path = None;
-            session.last_saved_snapshot = None;
-        }
-        hit.then(|| current_file(&session))
-    };
+    let moved = delete_library_path_inner(&state, &path)?;
     if let Some(file) = moved {
         let _ = app_handle.emit("current-file-changed", &file);
     }
     let _ = app_handle.emit("library-changed", &path);
     Ok(())
+}
+
+pub(crate) fn rename_library_path_inner(
+    state: &AppState,
+    from: &str,
+    to: &str,
+) -> Result<Option<CurrentFile>, String> {
+    if state.is_workspace_root(Path::new(from)) || state.is_workspace_root(Path::new(to)) {
+        return Err(ROOT_MUTATION_DENIED.to_string());
+    }
+    let src = guard_workspace_path(state, from)?;
+    let dst = guard_workspace_path(state, to)?;
+    if state.is_workspace_root(&src) || state.is_workspace_root(&dst) {
+        return Err(ROOT_MUTATION_DENIED.to_string());
+    }
+    let norm_src = library::normalize_path(&src);
+    library::rename_path(&src, &dst).map_err(|e| format!("rename: {e}"))?;
+    {
+        let mut active_show = state.active_show_path.lock();
+        let next_show = active_show.as_deref().and_then(|p| {
+            p.strip_prefix(&src)
+                .ok()
+                .map(|rest| dst.join(rest))
+                .or_else(|| {
+                    let ns = norm_src.as_deref()?;
+                    let np = library::normalize_path(p)?;
+                    np.strip_prefix(ns).ok().map(|rest| dst.join(rest))
+                })
+        });
+        if let Some(next) = next_show {
+            *active_show = Some(next);
+        }
+    }
+    // The open file moved, by itself or inside a renamed folder.
+    let moved = {
+        let mut session = state.session.lock();
+        let next = session.file_path.as_deref().and_then(|p| {
+            p.strip_prefix(&src)
+                .ok()
+                .map(|rest| dst.join(rest))
+                .or_else(|| {
+                    let ns = norm_src.as_deref()?;
+                    let np = library::normalize_path(p)?;
+                    np.strip_prefix(ns).ok().map(|rest| dst.join(rest))
+                })
+        });
+        next.map(|next| {
+            session.file_path = Some(next);
+            current_file(&session)
+        })
+    };
+    Ok(moved)
 }
 
 #[tauri::command]
@@ -1070,22 +1419,7 @@ pub fn rename_library_path(
     state: State<'_, AppState>,
     app_handle: tauri::AppHandle,
 ) -> Result<(), String> {
-    let src = guard_path(&state, &from)?;
-    let dst = guard_path(&state, &to)?;
-    library::rename_path(&src, &dst).map_err(|e| format!("rename: {e}"))?;
-    // The open file moved, by itself or inside a renamed folder.
-    let moved = {
-        let mut session = state.session.lock();
-        let next = session
-            .file_path
-            .as_deref()
-            .and_then(|p| p.strip_prefix(&src).ok())
-            .map(|rest| dst.join(rest));
-        next.map(|next| {
-            session.file_path = Some(next);
-            current_file(&session)
-        })
-    };
+    let moved = rename_library_path_inner(&state, &from, &to)?;
     if let Some(file) = moved {
         let _ = app_handle.emit("current-file-changed", &file);
     }
@@ -1096,18 +1430,16 @@ pub fn rename_library_path(
 /// Reveal `path` in the OS file manager (Finder / Explorer / xdg-open).
 #[tauri::command]
 pub fn reveal_in_os(path: String, state: State<'_, AppState>) -> Result<(), String> {
-    let root = state.library_root();
     let pb = PathBuf::from(&path);
-    if !library::within(&root, &pb) && !state.is_read_or_write_authorized(&pb) {
+    if !state.is_within_workspace(&pb) && !state.is_read_or_write_authorized(&pb) {
         return Err(format!("{} is outside the library", pb.display()));
     }
     library::reveal_in_os(&pb)
 }
 
-fn guard_path(state: &State<'_, AppState>, path: &str) -> Result<PathBuf, String> {
-    let root = state.library_root();
+fn guard_workspace_path(state: &AppState, path: &str) -> Result<PathBuf, String> {
     let pb = PathBuf::from(path);
-    if !library::within(&root, &pb) {
+    if !state.is_within_workspace(&pb) {
         return Err(format!("{} is outside the library", pb.display()));
     }
     Ok(pb)
@@ -2034,5 +2366,247 @@ mod tests {
         // Even if authorized, non-song extensions are rejected by song read check.
         state.authorize_read(&ext_secret);
         assert!(check_song_read_allowed(&state, &ext_secret).is_err());
+    }
+
+    #[test]
+    fn attached_folder_lifecycle_creates_zero_litter_and_preserves_user_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path().join("data");
+        let lib_dir = tmp.path().join("lib");
+        let attached = tmp.path().join("my_live_set");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        std::fs::create_dir_all(&lib_dir).unwrap();
+        std::fs::create_dir_all(&attached).unwrap();
+        std::fs::write(attached.join("existing.strudel"), "s(\"bd*4\")").unwrap();
+
+        let state = AppState::new();
+        *state.app_data_dir.lock() = Some(data_dir.clone());
+        state.library.lock().root = lib_dir.clone();
+
+        // Unsolicited attach without picker/drop authorization is rejected.
+        assert!(add_workspace_folder_inner(&state, attached.to_str().unwrap()).is_err());
+
+        // Authorize via folder picker / drag-drop and attach.
+        state.authorize_dir(&attached);
+        let (roots, changed) =
+            add_workspace_folder_inner(&state, attached.to_str().unwrap()).unwrap();
+        assert!(changed);
+        assert_eq!(roots.folders.len(), 1);
+        assert_eq!(roots.folders[0].name, "my_live_set");
+        assert!(roots.folders[0].available);
+
+        // Re-attaching the same folder or library.root is a no-op.
+        let (_, dup_changed) =
+            add_workspace_folder_inner(&state, attached.to_str().unwrap()).unwrap();
+        assert!(!dup_changed);
+        state.authorize_dir(&lib_dir);
+        let (_, root_changed) =
+            add_workspace_folder_inner(&state, lib_dir.to_str().unwrap()).unwrap();
+        assert!(!root_changed);
+
+        // Listing, creating, renaming, and deleting inside the attached folder works.
+        let entries = list_library_inner(&state, Some(attached.to_str().unwrap())).unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].name, "existing.strudel");
+
+        let sub = attached.join("sketches");
+        create_library_folder_inner(&state, sub.to_str().unwrap()).unwrap();
+        let draft = sub.join("draft.strudel");
+        create_library_file_inner(&state, draft.to_str().unwrap(), Some(128.0), None).unwrap();
+        assert!(draft.is_file());
+
+        let polished = sub.join("polished.strudel");
+        rename_library_path_inner(&state, draft.to_str().unwrap(), polished.to_str().unwrap())
+            .unwrap();
+        assert!(!draft.exists());
+        assert!(polished.is_file());
+
+        // Workspace song listing includes songs from attached folders.
+        let songs = collect_workspace_songs(&state.workspace_roots());
+        assert!(songs.iter().any(|s| s.ends_with("existing.strudel")));
+        assert!(songs.iter().any(|s| s.ends_with("polished.strudel")));
+
+        delete_library_path_inner(&state, polished.to_str().unwrap()).unwrap();
+        assert!(!polished.exists());
+
+        // Zero litter inside the attached folder at every step.
+        assert!(!attached.join("Demos").exists());
+        assert!(!attached.join("Packs").exists());
+        assert!(!attached.join(".cycletron-demos").exists());
+
+        // Detaching removes it from workspace roots while keeping files on disk untouched.
+        let (after_remove, removed) =
+            remove_workspace_folder_inner(&state, attached.to_str().unwrap()).unwrap();
+        assert!(removed);
+        assert!(after_remove.folders.is_empty());
+        assert!(attached.join("existing.strudel").is_file());
+        assert!(sub.is_dir());
+        assert!(!attached.join("Demos").exists());
+        assert!(!attached.join("Packs").exists());
+        assert!(!attached.join(".cycletron-demos").exists());
+
+        // Even an unmounted / deleted folder can still be removed from the workspace list.
+        let offline = tmp.path().join("unmounted_usb");
+        std::fs::create_dir_all(&offline).unwrap();
+        state.authorize_dir(&offline);
+        add_workspace_folder_inner(&state, offline.to_str().unwrap()).unwrap();
+        std::fs::remove_dir_all(&offline).unwrap();
+        let snap = build_workspace_roots(&state);
+        assert_eq!(snap.folders.len(), 1);
+        assert!(!snap.folders[0].available);
+        let (cleared, was_removed) =
+            remove_workspace_folder_inner(&state, offline.to_str().unwrap()).unwrap();
+        assert!(was_removed);
+        assert!(cleared.folders.is_empty());
+    }
+
+    #[test]
+    fn set_library_root_without_seeding_and_pack_reads_create_zero_litter() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path().join("data");
+        let custom_lib = tmp.path().join("clean_music_folder");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        std::fs::create_dir_all(&custom_lib).unwrap();
+
+        let state = AppState::new();
+        *state.app_data_dir.lock() = Some(data_dir);
+        state.authorize_dir(&custom_lib);
+
+        // First attach it, then promote it to library_root with seed_demos = Some(false):
+        // it must be removed from attached folders and receive zero Demos/ or Packs/.
+        add_workspace_folder_inner(&state, custom_lib.to_str().unwrap()).unwrap();
+        assert_eq!(state.attached_folders().len(), 1);
+
+        set_library_root_inner(&state, custom_lib.to_str().unwrap(), Some(false)).unwrap();
+        assert!(state.attached_folders().is_empty());
+        assert!(!custom_lib.join("Demos").exists());
+        assert!(!custom_lib.join(".cycletron-demos").exists());
+        assert!(!custom_lib.join("Packs").exists());
+
+        // Read-only pack queries must not create Packs/ on disk either.
+        assert!(crate::packs::list_packs_inner(&state).unwrap().is_empty());
+        assert!(
+            crate::packs::load_enabled_packs_inner(&state)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(!custom_lib.join("Packs").exists());
+    }
+
+    #[test]
+    fn delete_and_rename_refuse_workspace_roots_and_block_escaping_symlinks() {
+        let tmp = tempfile::tempdir().unwrap();
+        let lib_dir = tmp.path().join("lib");
+        let ext_dir = tmp.path().join("ext");
+        let other_in_lib = lib_dir.join("renamed_root");
+        std::fs::create_dir_all(&lib_dir).unwrap();
+        std::fs::create_dir_all(&ext_dir).unwrap();
+
+        let state = AppState::new();
+        state.library.lock().root = lib_dir.clone();
+        state.authorize_dir(&ext_dir);
+        add_workspace_folder_inner(&state, ext_dir.to_str().unwrap()).unwrap();
+
+        // Deleting either library.root or an attached root is refused.
+        let del_lib = delete_library_path_inner(&state, lib_dir.to_str().unwrap()).unwrap_err();
+        assert_eq!(del_lib, ROOT_MUTATION_DENIED);
+        let del_ext = delete_library_path_inner(&state, ext_dir.to_str().unwrap()).unwrap_err();
+        assert_eq!(del_ext, ROOT_MUTATION_DENIED);
+        assert!(lib_dir.is_dir());
+        assert!(ext_dir.is_dir());
+
+        // Renaming either library.root or an attached root is refused.
+        let ren_lib = rename_library_path_inner(
+            &state,
+            lib_dir.to_str().unwrap(),
+            other_in_lib.to_str().unwrap(),
+        )
+        .unwrap_err();
+        assert_eq!(ren_lib, ROOT_MUTATION_DENIED);
+        let ren_ext = rename_library_path_inner(
+            &state,
+            ext_dir.to_str().unwrap(),
+            other_in_lib.to_str().unwrap(),
+        )
+        .unwrap_err();
+        assert_eq!(ren_ext, ROOT_MUTATION_DENIED);
+
+        #[cfg(unix)]
+        {
+            let outside = tmp.path().join("outside");
+            std::fs::create_dir_all(&outside).unwrap();
+            std::fs::write(outside.join("secret.strudel"), "s(\"bd\")").unwrap();
+            let escape_link = ext_dir.join("escape");
+            std::os::unix::fs::symlink(&outside, &escape_link).unwrap();
+
+            assert!(
+                list_library_inner(&state, Some(escape_link.to_str().unwrap())).is_err(),
+                "listing through an escaping symlink inside an attached folder must fail"
+            );
+            assert!(
+                delete_library_path_inner(
+                    &state,
+                    escape_link.join("secret.strudel").to_str().unwrap()
+                )
+                .is_err(),
+                "mutating through an escaping symlink inside an attached folder must fail"
+            );
+            assert!(outside.join("secret.strudel").is_file());
+        }
+    }
+
+    #[test]
+    fn classify_dropped_path_distinguishes_workspace_folders_packs_and_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let songs_dir = tmp.path().join("songs_folder");
+        let show_dir = tmp.path().join("shows_folder");
+        let pack_manifest_dir = tmp.path().join("manifest_pack");
+        let raw_samples_dir = tmp.path().join("raw_samples");
+        let single_file = tmp.path().join("beat.strudel");
+
+        std::fs::create_dir_all(songs_dir.join("sub")).unwrap();
+        std::fs::write(songs_dir.join("sub/groove.strudel"), "s(\"bd\")").unwrap();
+
+        std::fs::create_dir_all(&show_dir).unwrap();
+        std::fs::write(show_dir.join("set.show.toml"), "[show]\n").unwrap();
+
+        std::fs::create_dir_all(pack_manifest_dir.join("songs")).unwrap();
+        std::fs::write(pack_manifest_dir.join("pack.json"), "{}").unwrap();
+        std::fs::write(pack_manifest_dir.join("songs/a.strudel"), "s(\"bd\")").unwrap();
+
+        std::fs::create_dir_all(raw_samples_dir.join("kicks")).unwrap();
+        std::fs::write(raw_samples_dir.join("kicks/01.wav"), b"RIFF").unwrap();
+
+        std::fs::write(&single_file, "s(\"bd\")").unwrap();
+
+        let state = AppState::new();
+        // Unauthorized path is refused.
+        assert!(classify_dropped_path_inner(&state, songs_dir.to_str().unwrap()).is_err());
+
+        for p in [&songs_dir, &show_dir, &pack_manifest_dir, &raw_samples_dir] {
+            state.authorize_dir(p);
+        }
+        state.authorize_read(&single_file);
+
+        assert_eq!(
+            classify_dropped_path_inner(&state, songs_dir.to_str().unwrap()).unwrap(),
+            "workspace_folder"
+        );
+        assert_eq!(
+            classify_dropped_path_inner(&state, show_dir.to_str().unwrap()).unwrap(),
+            "workspace_folder"
+        );
+        assert_eq!(
+            classify_dropped_path_inner(&state, pack_manifest_dir.to_str().unwrap()).unwrap(),
+            "pack"
+        );
+        assert_eq!(
+            classify_dropped_path_inner(&state, raw_samples_dir.to_str().unwrap()).unwrap(),
+            "pack"
+        );
+        assert_eq!(
+            classify_dropped_path_inner(&state, single_file.to_str().unwrap()).unwrap(),
+            "other"
+        );
     }
 }

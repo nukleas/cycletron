@@ -58,6 +58,11 @@ pub fn autosave_session(
     show_dirty: Option<bool>,
     state: State<'_, AppState>,
 ) -> Result<bool, String> {
+    *state.active_show_path.lock() = show_path
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from);
+
     let now = Instant::now();
     {
         let mut last = state.last_autosave.lock();
@@ -124,9 +129,15 @@ pub fn restore_session(state: State<'_, AppState>) -> Option<SessionSnapshot> {
             session.current_pattern = None;
         }
     }
-    if let Some(show_path) = snap.show_path.as_deref().filter(|s| !s.is_empty()) {
-        state.authorize_read(Path::new(show_path));
+    let active_show = snap
+        .show_path
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from);
+    if let Some(ref show_pb) = active_show {
+        state.authorize_read(show_pb);
     }
+    *state.active_show_path.lock() = active_show;
 
     Some(snap)
 }

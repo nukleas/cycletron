@@ -68,6 +68,7 @@ const SKIP_DIRS: &[&str] = &[
     "samples",
     "soundfonts",
     "webaudiofontdata",
+    "packs",
 ];
 
 /// Backstop on total files indexed, so a pathological tree can't hang a call.
@@ -330,12 +331,34 @@ fn scan_sounds(code: &str) -> Vec<String> {
     out
 }
 
+fn is_in_packs_dir(root: &Path, candidate: &Path) -> bool {
+    let (Some(r), Some(c)) = (
+        crate::library::normalize_path(root),
+        crate::library::normalize_path(candidate),
+    ) else {
+        return false;
+    };
+    c.strip_prefix(&r)
+        .ok()
+        .and_then(|rel| rel.components().next())
+        .is_some_and(|first| {
+            first
+                .as_os_str()
+                .to_str()
+                .is_some_and(|s| s.eq_ignore_ascii_case(crate::packs::PACKS_DIR))
+        })
+}
+
 /// Resolve a caller-supplied path (relative to the library root, or absolute)
 /// and READ it — but only if it stays inside the root. Returns the file's code.
 /// This is the single choke point for `read_song`; it never writes.
 pub fn read_song(root: &Path, requested: &str) -> Result<files::FileDoc, LibError> {
+    let trimmed = requested.trim().trim_start_matches('@');
+    if trimmed.is_empty() {
+        return Err(LibError::BadArgument("empty path".to_string()));
+    }
     let candidate = {
-        let p = Path::new(requested);
+        let p = Path::new(trimmed);
         if p.is_absolute() {
             p.to_path_buf()
         } else {
@@ -345,6 +368,11 @@ pub fn read_song(root: &Path, requested: &str) -> Result<files::FileDoc, LibErro
     if !crate::library::within(root, &candidate) {
         return Err(LibError::PathDenied(format!(
             "'{requested}' is outside the library — read_song only reaches songs in your library."
+        )));
+    }
+    if is_in_packs_dir(root, &candidate) {
+        return Err(LibError::PathDenied(format!(
+            "'{requested}' is inside Packs/ — installed packs are managed separately."
         )));
     }
     if !is_song(&candidate) {
@@ -399,6 +427,11 @@ fn resolve_in_root(root: &Path, requested: &str) -> Result<std::path::PathBuf, L
     if !crate::library::within(root, &candidate) {
         return Err(LibError::PathDenied(format!(
             "'{requested}' is outside your library — writes stay inside it."
+        )));
+    }
+    if is_in_packs_dir(root, &candidate) {
+        return Err(LibError::PathDenied(format!(
+            "'{requested}' is inside Packs/ — writes stay out of installed packs."
         )));
     }
     Ok(candidate)
@@ -490,19 +523,30 @@ pub fn rename_song(root: &Path, from: &str, new_name: &str) -> Result<String, Li
     Ok(rel_of(root, &dst))
 }
 
-/// Move a song into `dest_folder` (created if needed). Won't clobber.
-pub fn move_song(root: &Path, from: &str, dest_folder: &str) -> Result<String, LibError> {
-    let src = resolve_in_root(root, from)?;
+/// Move a song from `src_root` into `dest_folder` under `dst_root` (created if
+/// needed). Won't clobber an existing file.
+pub fn move_song_between(
+    src_root: &Path,
+    from: &str,
+    dst_root: &Path,
+    dest_folder: &str,
+) -> Result<String, LibError> {
+    let src = resolve_in_root(src_root, from)?;
     if !src.is_file() {
         return Err(LibError::NotFound(format!("no song at '{from}'")));
     }
-    let dir = resolve_in_root(root, dest_folder)?;
+    let trimmed_dest = dest_folder.trim().trim_start_matches('@');
+    let dir = if trimmed_dest.is_empty() || trimmed_dest == "." {
+        dst_root.to_path_buf()
+    } else {
+        resolve_in_root(dst_root, dest_folder)?
+    };
     std::fs::create_dir_all(&dir).map_err(|e| LibError::Io(format!("mkdir: {e}")))?;
     let name = src
         .file_name()
         .ok_or_else(|| LibError::BadArgument("bad source name".to_string()))?;
     let dst = dir.join(name);
-    if !crate::library::within(root, &dst) {
+    if !crate::library::within(dst_root, &dst) || is_in_packs_dir(dst_root, &dst) {
         return Err(LibError::PathDenied(
             "destination escapes the library".to_string(),
         ));
@@ -510,11 +554,19 @@ pub fn move_song(root: &Path, from: &str, dest_folder: &str) -> Result<String, L
     if dst.exists() {
         return Err(LibError::Conflict(format!(
             "'{}' already exists there",
-            rel_of(root, &dst)
+            rel_of(dst_root, &dst)
         )));
     }
-    crate::library::rename_path(&src, &dst).map_err(|e| LibError::Io(format!("move: {e}")))?;
-    Ok(rel_of(root, &dst))
+    if let Err(e) = crate::library::rename_path(&src, &dst) {
+        std::fs::copy(&src, &dst).map_err(|_| LibError::Io(format!("move: {e}")))?;
+        std::fs::remove_file(&src).map_err(|re| LibError::Io(format!("move cleanup: {re}")))?;
+    }
+    Ok(rel_of(dst_root, &dst))
+}
+
+/// Move a song into `dest_folder` (created if needed). Won't clobber.
+pub fn move_song(root: &Path, from: &str, dest_folder: &str) -> Result<String, LibError> {
+    move_song_between(root, from, root, dest_folder)
 }
 
 /// Create a folder in the library.
