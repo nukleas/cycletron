@@ -19,5 +19,5 @@ cycletron-core = { workspace = true }
 cycletron-midi = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
-walkdir = "2"
+walkdir = "3"
 anyhow = { workspace = true }
