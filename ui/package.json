@@ -39,7 +39,7 @@
     "@codemirror/lint": "^6.9.8",
     "@lezer/common": "^1.5.7",
     "@lezer/highlight": "^1.2.5",
-    "@lezer/javascript": "^1.5.7",
+    "@lezer/javascript": "^1.5.8",
     "@tauri-apps/api": "^2.13.0",
     "@tauri-apps/plugin-dialog": "^2.9.0",
     "@tauri-apps/plugin-global-shortcut": "^2.4.1",
@@ -49,17 +49,17 @@
     "@tauri-apps/plugin-updater": "^2.14.1",
     "codemirror": "^6.0.1",
     "coi-serviceworker": "^0.1.7",
-    "marked": "^18.4.0",
+    "marked": "^18.4.2",
     "smol-toml": "^1.9.1"
   },
   "devDependencies": {
     "browserslist-to-esbuild": "^2.1.1",
     "eslint-plugin-compat": "^7.0.2",
-    "oxlint": "^1.96.0",
-    "playwright": "^1.65.2",
-    "typescript": "^7.0.2",
+    "oxlint": "^1.98.0",
+    "playwright": "^1.66.1",
+    "typescript": "^7.1.2",
     "unplugin-inline-enum": "^0.8.4",
-    "vite": "^8.4.1",
+    "vite": "^8.4.4",
     "vite-plugin-tsc": "^0.1.1"
   },
   "workspaces": [
