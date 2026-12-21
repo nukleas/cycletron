@@ -743,6 +743,99 @@ mod turn_end_tests {
         assert_eq!(turn.text, "Starting... ");
         assert_eq!(turn.tools.len(), 1);
     }
+
+    #[tokio::test]
+    async fn invalid_tool_json_returns_retryable_bad_argument_without_executing_tool() {
+        let invalid_call = ContentBlock::ToolUse {
+            id: "bad_json_1".to_string(),
+            name: "play_pattern".to_string(),
+            input: cycletron_agent::types::make_invalid_tool_input(
+                "{\"code\": \"s(\\\"bd\\\")",
+                "EOF while parsing a string",
+            ),
+        };
+        let p = Scripted::new(vec![
+            response(vec![invalid_call], StopReason::ToolUse),
+            response(vec![text("recovered")], StopReason::EndTurn),
+        ]);
+        let state = AppState::new();
+        let mut session = cycletron_core::session::Session::new(120.0);
+        session.add_user_message("play drums".to_string());
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let turn = run_agent_loop(&p, &session.messages, &state, tx).await;
+
+        assert_eq!(turn.end, TurnEnd::Complete);
+        assert_eq!(turn.text, "recovered");
+        assert_eq!(turn.tools.len(), 1);
+        assert!(!turn.tools[0].outcome.ok);
+        assert_eq!(
+            turn.tools[0].outcome.category,
+            Some(ToolCategory::BadArgument)
+        );
+        assert!(turn.tools[0].outcome.retryable);
+        assert!(
+            turn.tools[0]
+                .outcome
+                .text
+                .contains("Tool arguments for `play_pattern` were not valid JSON")
+        );
+        // Must not have executed play_pattern.
+        assert!(state.session.lock().current_pattern.is_none());
+
+        let mut saw_error_result = false;
+        while let Ok(ev) = rx.try_recv() {
+            if let AgentEvent::ToolResult { id, outcome, .. } = ev
+                && id == "bad_json_1"
+            {
+                assert!(!outcome.ok);
+                assert_eq!(outcome.category, Some(ToolCategory::BadArgument));
+                saw_error_result = true;
+            }
+        }
+        assert!(saw_error_result, "ToolResult event must be emitted");
+    }
+
+    #[tokio::test]
+    async fn recovered_text_tool_calls_emit_tool_call_events_and_unique_ids_across_turns() {
+        let fenced_1 = "```json\n{\"name\": \"list_methods\", \"arguments\": {}}\n```";
+        let fenced_2 = "```json\n{\"name\": \"list_sounds\", \"arguments\": {}}\n```";
+        let p1 = Scripted::new(vec![
+            response(vec![text(fenced_1)], StopReason::EndTurn),
+            response(vec![text(fenced_2)], StopReason::EndTurn),
+            response(vec![text("first done")], StopReason::EndTurn),
+        ]);
+
+        let state = AppState::new();
+        let mut session = cycletron_core::session::Session::new(120.0);
+        session.add_user_message("what can you play".to_string());
+        let (tx1, mut rx1) = mpsc::unbounded_channel();
+        let turn1 = run_agent_loop(&p1, &session.messages, &state, tx1).await;
+        assert_eq!(turn1.end, TurnEnd::Complete);
+        assert_eq!(turn1.tools.len(), 2);
+        assert_eq!(turn1.tools[0].id, "txt-0-0");
+        assert_eq!(turn1.tools[1].id, "txt-1-0");
+
+        let mut tool_call_ids = Vec::new();
+        while let Ok(ev) = rx1.try_recv() {
+            if let AgentEvent::ToolCall { id, .. } = ev {
+                tool_call_ids.push(id);
+            }
+        }
+        assert_eq!(tool_call_ids, vec!["txt-0-0", "txt-1-0"]);
+
+        session.add_assistant_message_with_tools(turn1.text, turn1.tools);
+        session.add_user_message("list methods again".to_string());
+
+        let p2 = Scripted::new(vec![
+            response(vec![text(fenced_1)], StopReason::EndTurn),
+            response(vec![text("second done")], StopReason::EndTurn),
+        ]);
+        let (tx2, _rx2) = mpsc::unbounded_channel();
+        let turn2 = run_agent_loop(&p2, &session.messages, &state, tx2).await;
+        assert_eq!(turn2.tools.len(), 1);
+        assert_ne!(turn2.tools[0].id, "txt-0-0");
+        assert_ne!(turn2.tools[0].id, "txt-1-0");
+    }
 }
 
 #[cfg(test)]
@@ -784,12 +877,12 @@ mod session_history_tests {
         ];
 
         let api = session_to_api_messages(&history);
-        // user, assistant(text+tool_use), user(tool_result), user.
-        assert_eq!(api.len(), 4);
+        // user -> assistant(tool_use) -> user(tool_result) -> assistant(final text) -> user.
+        assert_eq!(api.len(), 5);
 
+        assert_eq!(api[0].role, "user");
         assert_eq!(api[1].role, "assistant");
-        assert!(matches!(&api[1].content[0], ContentBlock::Text { text } if text == "Here you go"));
-        match &api[1].content[1] {
+        match &api[1].content[0] {
             ContentBlock::ToolUse { id, name, input } => {
                 assert_eq!(id, "call_1");
                 assert_eq!(name, "play_pattern");
@@ -814,7 +907,10 @@ mod session_history_tests {
             other => panic!("expected tool_result, got {other:?}"),
         }
 
-        assert_eq!(api[3].role, "user");
+        assert_eq!(api[3].role, "assistant");
+        assert!(matches!(&api[3].content[0], ContentBlock::Text { text } if text == "Here you go"));
+
+        assert_eq!(api[4].role, "user");
     }
 
     #[test]
@@ -863,6 +959,43 @@ mod session_history_tests {
             }
             other => panic!("expected tool_result, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn empty_prose_tool_turn_and_cancelled_user_turns_never_emit_adjacent_user_roles() {
+        let history = vec![
+            chat(ChatRole::User, "first prompt", vec![]),
+            chat(ChatRole::System, "Stopped.", vec![]),
+            chat(ChatRole::User, "second prompt after cancel", vec![]),
+            chat(
+                ChatRole::Assistant,
+                "",
+                vec![ToolTrace {
+                    id: "c1".into(),
+                    name: "play_pattern".into(),
+                    input: json!({ "code": "s(\"bd*4\")" }),
+                    outcome: ToolOutcome::ok("playing", "playing"),
+                    duration_ms: 2,
+                }],
+            ),
+            chat(ChatRole::User, "add hi-hats", vec![]),
+        ];
+
+        let api = session_to_api_messages(&history);
+        // Coalesced user -> assistant(ToolUse) -> user(ToolResult) -> assistant("[Applied tool updates]") -> user.
+        let roles: Vec<&str> = api.iter().map(|m| m.role.as_str()).collect();
+        assert_eq!(
+            roles,
+            vec!["user", "assistant", "user", "assistant", "user"]
+        );
+        assert!(matches!(
+            &api[0].content[0],
+            ContentBlock::Text { text } if text == "first prompt\n\nsecond prompt after cancel"
+        ));
+        assert!(matches!(
+            &api[3].content[0],
+            ContentBlock::Text { text } if text == "[Applied tool updates]"
+        ));
     }
 }
 

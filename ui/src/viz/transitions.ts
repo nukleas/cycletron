@@ -30,63 +30,102 @@ export interface Entering {
 const GLITCH_BANDS = 9;
 
 export class Transitions {
-    /** The visuals of the last frame painted outside a fade: what the next fade dissolves from. */
+    /** The visuals of the outgoing shot's final frame: what the active fade dissolves from. */
     private kept: HTMLCanvasElement | null = null;
+    private hasKept = false;
+    /** Latest painted frame in live take-tracking mode, promoted into `kept` at shot cuts. */
+    private latest: HTMLCanvasElement | null = null;
+    private hasLatest = false;
+    private lastTake: object | null = null;
+
+    constructor(
+        private readonly createCanvas: () => HTMLCanvasElement = () => document.createElement('canvas'),
+    ) {}
 
     /**
-     * Paint `entering` over the visuals just drawn. With `keep`, the frame is
-     * kept to fade from (only while no fade is under way, so a fade's source
-     * stays the outgoing shot).
+     * Paint `entering` over the visuals just drawn.
+     *
+     * Two snapshot modes share this pipeline:
+     * - Offline (`take === undefined`): `keep` is edge-triggered (`true` only on
+     *   the single frame right before a fade starts), snapshotting the already
+     *   composited frame into `kept` even at the end of a back-to-back fade.
+     * - Live (`take` provided): `latest` captures the composited frame when
+     *   `keep` (`shot.fades`) is true, and promotes `latest` into `kept` only on
+     *   shot-boundary frames (`take !== lastTake`) so `kept` is never overwritten
+     *   mid-fade and back-to-back fades dissolve from the outgoing composite.
      */
-    apply(ctx: CanvasRenderingContext2D, s: VizServices, entering: Entering | null, keep: boolean): void {
+    apply(
+        ctx: CanvasRenderingContext2D,
+        s: VizServices,
+        entering: Entering | null,
+        keep: boolean,
+        take?: object,
+    ): void {
+        if (take !== undefined) {
+            if (this.lastTake !== null && take !== this.lastTake && entering?.kind === 'fade' && this.hasLatest) {
+                const prev = this.kept;
+                this.kept = this.latest;
+                this.latest = prev;
+                this.hasKept = true;
+                this.hasLatest = false;
+            }
+            this.lastTake = take;
+        }
+
         const {width: w, height: h} = ctx.canvas;
-        if (entering?.kind === 'fade' && this.kept) {
+        if (entering?.kind === 'fade' && this.kept && this.hasKept) {
             ctx.save();
             ctx.setTransform(1, 0, 0, 1, 0, 0);
             ctx.globalAlpha = 1 - smooth(entering.p);
             ctx.drawImage(this.kept, 0, 0, w, h);
             ctx.restore();
-        } else if (keep) {
-            this.keep(ctx.canvas);
         }
-        if (!entering) return;
-        const p = entering.p;
-        switch (entering.kind) {
-            case 'flash': {
-                ctx.save();
-                ctx.fillStyle = `rgba(255, 255, 255, ${0.85 * (1 - p) ** 2})`;
-                ctx.fillRect(0, 0, s.width, s.height);
-                ctx.restore();
-                break;
+        if (entering) {
+            const p = entering.p;
+            switch (entering.kind) {
+                case 'flash': {
+                    ctx.save();
+                    ctx.fillStyle = `rgba(255, 255, 255, ${0.85 * (1 - p) ** 2})`;
+                    ctx.fillRect(0, 0, s.width, s.height);
+                    ctx.restore();
+                    break;
+                }
+                case 'black': {
+                    ctx.save();
+                    ctx.fillStyle = `rgba(${s.theme.bgRgb.join(', ')}, ${1 - smooth(p)})`;
+                    ctx.fillRect(0, 0, s.width, s.height);
+                    ctx.restore();
+                    break;
+                }
+                case 'glitch':
+                    glitch(ctx, entering, w, h);
+                    break;
+                case 'fade':
+                    // A fade with nothing kept yet (the first frame of a show) is a plain cut.
+                    break;
             }
-            case 'black': {
-                ctx.save();
-                ctx.fillStyle = `rgba(${s.theme.bgRgb.join(', ')}, ${1 - smooth(p)})`;
-                ctx.fillRect(0, 0, s.width, s.height);
-                ctx.restore();
-                break;
+        }
+
+        if (take !== undefined) {
+            if (keep) {
+                this.latest = this.copyInto(this.latest, ctx.canvas);
+                this.hasLatest = true;
             }
-            case 'glitch':
-                glitch(ctx, entering, w, h);
-                break;
-            case 'fade':
-                // A fade with nothing kept yet (the first frame of a show) is a plain cut.
-                break;
+        } else if (keep) {
+            this.kept = this.copyInto(this.kept, ctx.canvas);
+            this.hasKept = true;
         }
     }
 
-    private keep(source: HTMLCanvasElement): void {
-        let kept = this.kept;
-        if (!kept) {
-            kept = document.createElement('canvas');
-            this.kept = kept;
+    private copyInto(target: HTMLCanvasElement | null, source: HTMLCanvasElement): HTMLCanvasElement {
+        const dst = target ?? this.createCanvas();
+        if (dst.width !== source.width || dst.height !== source.height) {
+            dst.width = source.width;
+            dst.height = source.height;
         }
-        if (kept.width !== source.width || kept.height !== source.height) {
-            kept.width = source.width;
-            kept.height = source.height;
-        }
-        const k = kept.getContext('2d', {willReadFrequently: true})!;
+        const k = dst.getContext('2d', {willReadFrequently: true})!;
         k.drawImage(source, 0, 0);
+        return dst;
     }
 }
 

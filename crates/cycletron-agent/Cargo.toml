@@ -17,5 +17,3 @@ reqwest = { workspace = true }
 async-trait = "0.1"
 thiserror = { workspace = true }
 tracing = { workspace = true }
-eventsource-stream = "0.2"
-tokio-stream = "0.1"

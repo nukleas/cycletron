@@ -128,6 +128,29 @@ export class FileManager {
         this.emitChanged();
     }
 
+    /**
+     * Load an example pattern into a detached untitled buffer after guarding
+     * unsaved changes, so pressing Save prompts Save As instead of overwriting
+     * whichever song was previously open.
+     */
+    async loadExampleCode(code: string): Promise<boolean> {
+        if (!(await this.confirmDiscardIfDirty())) return false;
+        if (isTauri) {
+            try {
+                await invoke('new_file');
+            } catch (e) {
+                console.warn('new_file:', e);
+            }
+        }
+        this.currentPath = null;
+        this.currentName = 'untitled';
+        this.lastSavedCode = code;
+        this.dirty = false;
+        this.setEditorCode(code);
+        this.emitChanged();
+        return true;
+    }
+
     async openFile(): Promise<void> {
         if (!isTauri) return;
         const path = await openPathDialog({

@@ -2,6 +2,14 @@
 
 /** The subset of the Tauri browser global the frontend actually touches.
  *  Injected by the Tauri shell; absent in a plain browser (hence optional). */
+interface TauriWindowHandle {
+    onCloseRequested(
+        handler: (event: {preventDefault(): void}) => Promise<void> | void,
+    ): Promise<() => void>;
+    destroy(): Promise<void>;
+    close(): Promise<void>;
+}
+
 interface TauriGlobal {
     core: {
         /** `args` may be a raw ArrayBufferView, which Tauri passes through as a
@@ -15,6 +23,9 @@ interface TauriGlobal {
     event: {
         listen<T = unknown>(event: string, handler: (event: {payload: T}) => void): Promise<() => void>;
         emit(event: string, payload?: unknown): Promise<void>;
+    };
+    window?: {
+        getCurrentWindow?: () => TauriWindowHandle;
     };
 }
 

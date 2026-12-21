@@ -96,6 +96,9 @@ export interface SessionSnapshot {
     bpm: number;
     messages: ChatMessage[];
     saved_at: string;
+    show_path?: string | null;
+    show_text?: string | null;
+    show_dirty?: boolean;
 }
 
 export interface CleanupReport {
@@ -211,6 +214,7 @@ export interface LlmSettings {
 
 export interface AudioOverrides {
     default_tempo: number | null;
+    output_device_id?: string | null;
 }
 
 export interface UpdaterSettings {

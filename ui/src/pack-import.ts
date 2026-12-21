@@ -14,7 +14,7 @@
 
 import {invoke, isTauri} from './tauri.js';
 import {dismissibleModal} from './modal-utils.js';
-import {escapeHtml} from './html.js';
+import {clampDescription, escapeHtml} from './html.js';
 import {notify} from './notifications.js';
 import {confirmDialog, errorDialog, openPathDialog} from './dialog.js';
 import {loadLibraryPacks} from './viz/pack-loader.js';
@@ -144,6 +144,9 @@ export class PackImport {
     async openFromPath(source: string): Promise<void> {
         this.init();
         if (!this.root || !isTauri) return;
+        if (this.preview) {
+            this.close();
+        }
         try {
             void notify('Reading samples…', 'Working out the bank layout');
             const preview = await invoke<PackImportPreview>('preview_pack_import', {source, id: null});
@@ -160,7 +163,8 @@ export class PackImport {
             `${pack.name} v${pack.version}`,
             `${pack.id}${pack.authors.length ? ` · ${pack.authors.join(', ')}` : ''} · ${pack.license}`,
         ];
-        if (pack.description) lines.push('', pack.description);
+        const desc = clampDescription(pack.description ?? '', 280, 4);
+        if (desc) lines.push('', desc);
         lines.push('');
         if (pack.banks.length) lines.push(`Samples: ${pack.banks.join(', ')}`);
         for (const v of pack.viz) lines.push(`Visualizers: ${v.modes.join(', ')}${v.palettes.length ? ` · palettes ${v.palettes.join(', ')}` : ''}`);
@@ -220,6 +224,11 @@ export class PackImport {
 
     private show(preview: PackImportPreview): void {
         if (!this.root) return;
+        if (this.preview?.token && this.preview.token !== preview.token) {
+            void invoke('cancel_pack_import', {token: this.preview.token}).catch(() => {});
+        }
+        this.cleanup?.();
+        this.cleanup = null;
         this.preview = preview;
         this.drafts = preview.banks.map((b) => ({
             name: b.name,

@@ -34,43 +34,55 @@ pub(crate) fn label_energy(name: &str) -> i32 {
     }
 }
 
+/// Maximum total expanded selector slots in a `pickRestart` form before
+/// label expansion aborts (`None`) to prevent unbounded allocation.
+pub const MAX_FORM_SLOTS: usize = 4096;
+
 /// Best-effort extraction of the ordered section labels from a `pickRestart`
 /// selector like `"<intro verse drop break>"`. `label!N` (replicate: N slots,
 /// section restarts each slot) and `label@N` (weight: one N-cycle continuous
 /// slot) both expand to N copies — either way the label occupies N × slow(n)
 /// cycles of the form. Other modifiers (`*`, `(`, `:`) are stripped. Returns
 /// `None` unless it finds ≥2 name-like tokens (so numeric note selectors like
-/// `<0 2 4>` don't get treated as form).
+/// `<0 2 4>` don't get treated as form) or when cumulative expanded slots
+/// exceed [`MAX_FORM_SLOTS`].
 pub(crate) fn parse_pickrestart_labels(code: &str) -> Option<Vec<String>> {
     let pr = code.find(".pickRestart(")?;
     let before = &code[..pr];
     let open = before.rfind('<')?;
     let close_rel = before[open..].find('>')?;
     let inner = &before[open + 1..open + close_rel];
-    let labels: Vec<String> = inner
-        .split_whitespace()
-        .flat_map(|t| {
-            let base = t
-                .split(|c| "@*!(:".contains(c))
-                .next()
-                .unwrap_or(t)
-                .trim()
-                .to_string();
-            // `label!3` → 3 restarting slots; `label@3` → one 3-cycle slot;
-            // bare `label!` → mini-notation default 2.
-            let reps = match t.find(['!', '@']) {
-                Some(i) => t[i + 1..]
+    let mut labels: Vec<String> = Vec::new();
+    for t in inner.split_whitespace() {
+        let base = t.split(|c| "@*!(:".contains(c)).next().unwrap_or(t).trim();
+        let keep = !base.is_empty() && base.chars().any(|c| c.is_ascii_alphabetic());
+        if !keep {
+            continue;
+        }
+        // `label!3` → 3 restarting slots; `label@3` → one 3-cycle slot;
+        // bare `label!` → mini-notation default 2.
+        let reps = match t.find(['!', '@']) {
+            Some(i) => {
+                let digits: String = t[i + 1..]
                     .chars()
                     .take_while(char::is_ascii_digit)
-                    .collect::<String>()
-                    .parse::<usize>()
-                    .unwrap_or(if t.as_bytes()[i] == b'!' { 2 } else { 1 }),
-                None => 1,
-            };
-            let keep = !base.is_empty() && base.chars().any(|c| c.is_ascii_alphabetic());
-            std::iter::repeat_n(base, if keep { reps } else { 0 })
-        })
-        .collect();
+                    .collect();
+                if digits.is_empty() {
+                    if t.as_bytes()[i] == b'!' { 2 } else { 1 }
+                } else {
+                    match digits.parse::<usize>() {
+                        Ok(n) if n <= MAX_FORM_SLOTS => n,
+                        _ => return None,
+                    }
+                }
+            }
+            None => 1,
+        };
+        if labels.len().saturating_add(reps) > MAX_FORM_SLOTS {
+            return None;
+        }
+        labels.extend(std::iter::repeat_n(base.to_string(), reps));
+    }
     (labels.len() >= 2).then_some(labels)
 }
 
@@ -86,7 +98,7 @@ pub(crate) fn parse_pickrestart_slow(code: &str) -> Option<u32> {
     let rest = &tail[s + ".slow(".len()..];
     let end = rest.find(')')?;
     let n = rest[..end].trim().parse::<f64>().ok()?;
-    (n >= 1.0).then_some(n.round() as u32)
+    (n.is_finite() && (1.0..=MAX_FORM_SLOTS as f64).contains(&n)).then_some(n.round() as u32)
 }
 
 /// One named section of a `pickRestart` song form, in cycles.

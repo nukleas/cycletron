@@ -9,11 +9,12 @@
  *   - global shortcuts (app-local): Cmd+O/S/Shift+S/N
  */
 
-import {invoke, isTauri, isWeb, listen} from './tauri.js';
+import {closeCurrentWindow, invoke, isTauri, isWeb, listen, onWindowCloseRequested} from './tauri.js';
 import {WEB_LIBRARY_ROOT} from './web-backend.js';
-import {confirmDialog} from './dialog.js';
-import {fileManager} from './file-manager.js';
+import {confirmDialog, errorDialog, saveChangesDialog} from './dialog.js';
+import {fileManager, isShowPath} from './file-manager.js';
 import {liveShow} from './show/live.js';
+import {showPane} from './show/show-pane.js';
 import {initMenuEvents} from './menu-events.js';
 import {initDragDrop} from './drag-drop.js';
 import {soundsPanel} from './sounds-panel.js';
@@ -73,6 +74,8 @@ document.addEventListener('DOMContentLoaded', () => {
     // synths and downloaded sets fill in once the backend is there.
     soundBrowser.init();
     simplifyModal.init();
+    aboutModal.init();
+    metronome.init();
     void soundsPanel.init();
     void boot();
 });
@@ -153,9 +156,9 @@ function setupAppShortcuts(): void {
         }
     }, true);
 
-    // Close confirmation if the buffer is dirty.
+    // Close confirmation if the buffer or show pane is dirty.
     window.addEventListener('beforeunload', (e) => {
-        if (fileManager.isDirty) {
+        if (fileManager.isDirty || showPane.isDirty) {
             e.preventDefault();
             e.returnValue = '';
         }
@@ -198,7 +201,7 @@ async function boot(): Promise<void> {
     void midiInput.init();
     void applyPhase4Settings();
     setupMidiLabTriggers();
-    setupOpenFilesListener();
+    setupWindowCloseGuard();
     setupExternalChangeListener();
 
     // Stand up subsystems in parallel.
@@ -210,6 +213,10 @@ async function boot(): Promise<void> {
         initPlaybackBridge(),
         restoreIfAny(),
     ]);
+
+    // Subscribe to runtime open-files events and process any cold-start launch files
+    // after session restore so CLI / Finder files take precedence cleanly.
+    await setupOpenFilesListener();
 
     // Update check on startup — silent if nothing's available, and a no-op
     // when no endpoint is configured.
@@ -304,19 +311,80 @@ function setupMidiLabTriggers(): void {
     });
 }
 
-/** Listen for the Rust `open-files` event emitted by the single-instance
- *  hand-off (i.e. user double-clicks a .strudel/.mid in Finder). */
-function setupOpenFilesListener(): void {
+async function openIncomingPaths(paths: string[]): Promise<void> {
+    if (paths.length === 0) return;
+    void diag('info', 'open-files', `received ${paths.length} path(s): ${paths.join(', ')}`);
+    for (const p of paths) {
+        if (/\.(mid|midi)$/i.test(p)) {
+            await midiLab.openWithFile(p);
+        } else if (isShowPath(p) || /\.(strudel|js)$/i.test(p)) {
+            await fileManager.openPath(p);
+        }
+    }
+}
+
+/** Listen for the Rust `open-files` event emitted by single-instance / macOS
+ *  file-open hand-off, and drain any cold-start CLI / launch files queued at boot. */
+async function setupOpenFilesListener(): Promise<void> {
     if (!isTauri) return;
     void listen<string[]>('open-files', async (e) => {
-        const paths: string[] = e.payload ?? [];
-        void diag('info', 'open-files', `received ${paths.length} path(s): ${paths.join(', ')}`);
-        for (const p of paths) {
-            if (/\.(mid|midi)$/i.test(p)) {
-                await midiLab.openWithFile(p);
-            } else if (/\.(strudel|js)$/i.test(p)) {
-                await fileManager.openPath(p);
+        await openIncomingPaths(e.payload ?? []);
+    });
+    try {
+        const launchFiles = await invoke<string[]>('take_launch_files');
+        if (Array.isArray(launchFiles) && launchFiles.length > 0) {
+            await openIncomingPaths(launchFiles);
+        }
+    } catch (e) {
+        console.warn('[boot] take_launch_files failed:', e);
+    }
+}
+
+function setupWindowCloseGuard(): void {
+    if (!isTauri) return;
+    let closingConfirmed = false;
+    let promptOpen = false;
+    void onWindowCloseRequested(async (event) => {
+        if (closingConfirmed) return;
+        if (!fileManager.isDirty && !showPane.isDirty) return;
+        event.preventDefault();
+        if (promptOpen) return;
+        promptOpen = true;
+        try {
+            await flushAutosave?.();
+
+            if (fileManager.isDirty) {
+                const choice = await saveChangesDialog(
+                    `Save your changes to "${fileManager.fileName}" before closing?`,
+                );
+                if (choice === 'cancel') return;
+                if (choice === 'save') {
+                    const saved = fileManager.filePath
+                        ? await fileManager.saveSong()
+                        : await fileManager.saveAs();
+                    if (!saved) return;
+                }
             }
+
+            if (showPane.isDirty && liveShow.showPath) {
+                const choice = await saveChangesDialog(
+                    `Save your changes to "${basename(liveShow.showPath)}" before closing?`,
+                );
+                if (choice === 'cancel') return;
+                if (choice === 'save') {
+                    try {
+                        if (!(await showPane.save())) return;
+                    } catch (e) {
+                        await errorDialog(`Could not save show:\n${e instanceof Error ? e.message : e}`);
+                        return;
+                    }
+                }
+            }
+
+            closingConfirmed = true;
+            await closeCurrentWindow();
+        } finally {
+            promptOpen = false;
         }
     });
 }
@@ -385,6 +453,7 @@ async function applyPhase4Settings(): Promise<void> {
         const assist = settings.editor?.assist_enabled ?? true;
         const editor = window.strudelApp?.editor;
         if (editor && editor.isAssistEnabled() !== assist) editor.setAssistEnabled(assist);
+        window.strudelApp?.setOutputDevice?.(settings.audio?.output_device_id ?? null);
         metronome.applyFromSettings(settings.metronome ?? {enabled: false, volume: 0.4});
         await initDesktopTheme(!!settings.follow_desktop_theme);
         midiInput.applyFromSettings(settings.midi_input ?? {
@@ -408,6 +477,7 @@ function waitForStrudelApp(): Promise<void> {
 }
 
 let autosaveHook: ((code: string) => void) | null = null;
+let flushAutosave: (() => Promise<void>) | null = null;
 
 function hookEditorChanges(): void {
     const app = window.strudelApp;
@@ -456,6 +526,14 @@ async function restoreIfAny(): Promise<void> {
         if (snap.file_path) {
             fileManager.applyCurrentFile(await invoke<CurrentFile>('get_current_file'));
         }
+
+        if (snap.show_path) {
+            await liveShow.restoreSessionShow(
+                snap.show_path,
+                snap.show_text ?? null,
+                Boolean(snap.show_dirty),
+            );
+        }
     } catch (e) {
         console.warn('[boot] restore failed:', e);
     }
@@ -463,24 +541,38 @@ async function restoreIfAny(): Promise<void> {
 
 function setupAutosave(): void {
     let scheduled = false;
+    const runAutosave = async () => {
+        const code = window.strudelApp?.editor?.getCode?.() ?? '';
+        const bpm = currentBpm();
+        try {
+            await invoke('autosave_session', {
+                code,
+                filePath: fileManager.filePath,
+                dirty: fileManager.isDirty,
+                bpm,
+                showPath: liveShow.showPath,
+                showText: showPane.isOpen ? showPane.text : null,
+                showDirty: showPane.isDirty,
+            });
+        } catch (e) {
+            console.warn('[autosave] failed:', e);
+        }
+    };
+    flushAutosave = runAutosave;
+
     const trigger = () => {
         if (scheduled) return;
         scheduled = true;
         setTimeout(async () => {
             scheduled = false;
-            const code = window.strudelApp?.editor?.getCode?.() ?? '';
-            const bpm = currentBpm();
-            try {
-                await invoke('autosave_session', {code, bpm});
-            } catch (e) {
-                console.warn('[autosave] failed:', e);
-            }
+            await runAutosave();
         }, 1500);
     };
 
     // hookEditorChanges already wrapped app.onCodeChange; we just install
     // the autosave trigger into the shared hook slot.
     autosaveHook = () => trigger();
+    document.addEventListener('show:changed', trigger);
 
     // Autosave on window blur so the most recent state is always on disk.
     window.addEventListener('blur', trigger);

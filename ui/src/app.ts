@@ -26,9 +26,17 @@ import {oscOut} from './osc-out.js';
 import {linkSync} from './link-sync.js';
 import {currentBpm} from './bpm.js';
 import {ExamplesBrowser} from './examples.js';
+import {metronome} from './metronome.js';
+import {midiMonitor} from './midi-monitor.js';
 import {invoke, isTauri} from './tauri.js';
 import type {SampleSourceManifest} from './types/tauri-commands.js';
 import {initTooltips} from './tooltip.js';
+
+const RETRY_BACKOFF_MS = [3_000, 9_000, 30_000] as const;
+
+function nextRetryDelayMs(attemptIndex: number): number {
+    return RETRY_BACKOFF_MS[Math.min(Math.max(0, attemptIndex), RETRY_BACKOFF_MS.length - 1)];
+}
 
 /** Decodes bank names out of the missing-manifest-banks ring. */
 const MANIFEST_NAME_DECODER = new TextDecoder();
@@ -170,6 +178,9 @@ export class StrudelApp {
     private _playbackState: PlaybackState = PlaybackState.Stopped;
     /** Counts calls to stop(), so a start waiting on the Link bar can tell it was cancelled. */
     private _stopPresses = 0;
+    /** True while play() or resume() is waiting for the next Ableton Link bar line. */
+    private _awaitingLinkBar = false;
+    private _outputDeviceId: string | null = null;
     private playbackListeners: Array<(state: PlaybackState) => void> = [];
 
     get playbackState(): PlaybackState {
@@ -216,6 +227,7 @@ export class StrudelApp {
      *  value: dragging the slider (or typing in the box) changes that control
      *  before applyBpm runs, so comparing against it skipped the others. */
     private _shownBpm = '';
+    private _exactBpm = 120;
     /** The `setbpm` of the last installed pattern, to tell an edit from a re-evaluate. */
     private _patternBpm: number | undefined = undefined;
     /** 128-bit set (4×u32) of GM instruments referenced but not yet loaded. */
@@ -224,6 +236,7 @@ export class StrudelApp {
     private gmSampleBitsView: Uint32Array | null;
     /** De-dupe key `(instrumentIndex << 16) | sampleIdx` for in-flight/loaded soundfonts. */
     private _loadedSoundfonts: Set<number>;
+    private _soundfontRetries: Map<number, {attempts: number; retryAfter: number}>;
     /** Missing-manifest-bank ring the engine fills: u32 count + 32×32-byte name slots. */
     private manifestBuf: Uint8Array | null;
     private manifestCountView: Uint32Array | null;
@@ -232,6 +245,7 @@ export class StrudelApp {
     private _bankToSetSource: Map<string, SampleSourceManifest>;
     /** Manifest banks loaded or in flight (name is the de-dupe key). */
     private _loadedManifestBanks: Set<string>;
+    private _manifestBankRetries: Map<string, {attempts: number; retryAfter: number}>;
     private _suppressNextCodeChange: boolean;
 
     constructor() {
@@ -259,10 +273,12 @@ export class StrudelApp {
         this.gmBitsView = null;
         this.gmSampleBitsView = null;
         this._loadedSoundfonts = new Set();
+        this._soundfontRetries = new Map();
         this.manifestBuf = null;
         this.manifestCountView = null;
         this._bankToSetSource = new Map();
         this._loadedManifestBanks = new Set();
+        this._manifestBankRetries = new Map();
         this._suppressNextCodeChange = false;
     }
 
@@ -492,26 +508,56 @@ export class StrudelApp {
 
         const resetBpm = () => this.applyBpm(120);
 
-        const onBpmInput = (e: Event) => {
+        const onBpmSliderInput = (e: Event) => {
             this.applyBpm(parseInt((e.target as HTMLInputElement).value, 10));
+        };
+
+        let bpmValueEdited = false;
+        let bpmFocusText = '';
+
+        const onBpmValueInput = () => {
+            bpmValueEdited = this.elements.bpmValue.value !== bpmFocusText;
+        };
+
+        const commitBpmValue = () => {
+            if (!bpmValueEdited) return;
+            bpmValueEdited = false;
+            const parsed = parseFloat(this.elements.bpmValue.value);
+            if (!Number.isFinite(parsed)) {
+                const restored = this._shownBpm || String(Math.round(this._exactBpm));
+                this.elements.bpmValue.value = restored;
+                bpmFocusText = restored;
+                return;
+            }
+            this.applyBpm(parsed);
+            const shown = this._shownBpm || String(Math.round(this._exactBpm));
+            this.elements.bpmValue.value = shown;
+            bpmFocusText = shown;
         };
 
         const onBpmKeydown = (e: KeyboardEvent) => {
             if (e.key === 'Enter') {
                 e.preventDefault();
-                this.applyBpm(parseInt(this.elements.bpmValue.value, 10));
+                bpmValueEdited = this.elements.bpmValue.value !== bpmFocusText;
+                commitBpmValue();
                 this.elements.bpmValue.blur();
             }
             if (e.key === 'Escape') {
                 e.stopPropagation(); // prevent stopping playback
-                this.elements.bpmValue.value = this.elements.bpmSlider.value; // revert
+                bpmValueEdited = false;
+                const restored = this._shownBpm || String(Math.round(this._exactBpm));
+                this.elements.bpmValue.value = restored;
+                bpmFocusText = restored;
                 this.elements.bpmValue.blur();
             }
         };
 
         // Select all text on focus so typing immediately replaces the value.
         const onBpmFocus = (e: FocusEvent) => {
-            (e.target as HTMLInputElement).select();
+            const input = e.target as HTMLInputElement;
+            bpmFocusText = input.value;
+            bpmValueEdited = false;
+            input.select();
         };
 
         const onBpmWheel = (e: WheelEvent) => {
@@ -528,8 +574,10 @@ export class StrudelApp {
             e.preventDefault();
             const delta = e.deltaY < 0 ? 1 : -1;
             const step = e.shiftKey ? 10 : 1;
-            const current = parseInt(this.elements.bpmValue.value, 10);
+            const current = parseInt(this.elements.bpmValue.value, 10) || Math.round(this._exactBpm);
             this.applyBpm(current + delta * step);
+            bpmFocusText = this.elements.bpmValue.value;
+            bpmValueEdited = false;
         };
 
         const onGainInput = (e: Event) => {
@@ -585,7 +633,11 @@ export class StrudelApp {
 
         // Examples browser
         const examplesBrowser = new ExamplesBrowser((code: string) => {
-            if (this.editor) this.editor.setCode(code);
+            if (window.fileManager) {
+                return window.fileManager.loadExampleCode(code);
+            }
+            this.editor?.setCode(code);
+            return true;
         });
         document.getElementById('browseExamples')?.addEventListener('click', () => {
             examplesBrowser.toggle();
@@ -597,13 +649,14 @@ export class StrudelApp {
         this.elements.skipBackBtn.addEventListener('click', handleSkip(-SKIP_CYCLES));
         this.elements.skipFwdBtn.addEventListener('click', handleSkip(SKIP_CYCLES));
 
-        this.elements.bpmSlider.addEventListener('input', onBpmInput);
+        this.elements.bpmSlider.addEventListener('input', onBpmSliderInput);
         this.elements.bpmSlider.addEventListener('dblclick', resetBpm);
         this.elements.bpmSlider.addEventListener('touchend', doubleTap(resetBpm));
         this.elements.bpmSlider.addEventListener('wheel', onBpmWheel, {passive: false});
 
-        this.elements.bpmValue.addEventListener('change', onBpmInput);
-        this.elements.bpmValue.addEventListener('blur', onBpmInput);
+        this.elements.bpmValue.addEventListener('input', onBpmValueInput);
+        this.elements.bpmValue.addEventListener('change', commitBpmValue);
+        this.elements.bpmValue.addEventListener('blur', commitBpmValue);
         this.elements.bpmValue.addEventListener('focus', onBpmFocus);
         this.elements.bpmValue.addEventListener('keydown', onBpmKeydown);
         this.elements.bpmValue.addEventListener('wheel', onBpmValueWheel, {passive: false});
@@ -788,6 +841,7 @@ export class StrudelApp {
 
             // Create audio manager
             this.audioManager = new StrudelAudioManagerCtor();
+            this.audioManager.configureOutputDevice(this._outputDeviceId);
             this.audioManager.onCrash = () => this._handleAudioCrash();
             sampleRate = await this.audioManager.init(wasmModule.default, wasmModule.MainThreadProcessor);
         } catch (e) {
@@ -935,6 +989,7 @@ export class StrudelApp {
         this.audioManager.discardAllocLog();
 
         this.setStatus(`Ready! v${wasmModule.version()} @ ${sampleRate!}Hz Worklet`);
+        metronome.onAudioReady();
 
         // Start stats update
         this.startStatsUpdate();
@@ -989,15 +1044,26 @@ export class StrudelApp {
      */
     private async _triggerLoadManifestBank(bankName: string): Promise<void> {
         if (this._loadedManifestBanks.has(bankName)) return;
+        const retry = this._manifestBankRetries.get(bankName);
+        if (retry && Date.now() < retry.retryAfter) return;
         const source = this._bankToSetSource.get(bankName);
         if (!source || !this.sampleLoader) return;
         const value = source.manifest[bankName];
         if (value === undefined) return;
         this._loadedManifestBanks.add(bankName);
 
+        const recordFailure = () => {
+            this._loadedManifestBanks.delete(bankName);
+            const attempts = (retry?.attempts ?? 0) + 1;
+            this._manifestBankRetries.set(bankName, {
+                attempts,
+                retryAfter: Date.now() + nextRetryDelayMs(attempts - 1),
+            });
+        };
+
         const dir = source.dir;
         try {
-            await this.sampleLoader.loadManifestBank(bankName, value, (path) =>
+            const loaded = await this.sampleLoader.loadManifestBank(bankName, value, (path) =>
                 path.startsWith('http://') || path.startsWith('https://')
                     ? fetch(path, {mode: 'cors'}).then((r) => {
                         if (!r.ok) throw new Error(`HTTP ${r.status}`);
@@ -1005,8 +1071,13 @@ export class StrudelApp {
                     })
                     : invoke<ArrayBuffer>('read_audio_file', {path: `${dir}/${path}`}),
             );
+            if (loaded > 0) {
+                this._manifestBankRetries.delete(bankName);
+            } else {
+                recordFailure();
+            }
         } catch (e) {
-            this._loadedManifestBanks.delete(bankName);
+            recordFailure();
             console.warn(`[App] manifest bank load failed for '${bankName}':`, e);
         }
     }
@@ -1062,13 +1133,31 @@ export class StrudelApp {
         // Numeric key: instrument index in high bits, variant in low bits.
         const key = (index << 16) | sampleIdx;
         if (this._loadedSoundfonts.has(key)) return;
+        const retry = this._soundfontRetries.get(key);
+        if (retry && Date.now() < retry.retryAfter) return;
         this._loadedSoundfonts.add(key);
+
+        const recordFailure = () => {
+            this._loadedSoundfonts.delete(key);
+            const attempts = (retry?.attempts ?? 0) + 1;
+            this._soundfontRetries.set(key, {
+                attempts,
+                retryAfter: Date.now() + nextRetryDelayMs(attempts - 1),
+            });
+        };
 
         const bankName = GM_BANK_NAMES[index];
         void this.sampleLoader!.loadWebAudioFont(bankName, fontFile, sampleIdx)
+            .then((zones) => {
+                if (zones > 0) {
+                    this._soundfontRetries.delete(key);
+                } else {
+                    recordFailure();
+                }
+            })
             .catch((e: unknown) => {
                 console.warn(`[App] soundfont load failed for '${bankName}:${sampleIdx}':`, e);
-                this._loadedSoundfonts.delete(key);
+                recordFailure();
             });
     }
 
@@ -1377,15 +1466,41 @@ export class StrudelApp {
 
         this.elements.liveIndicator.classList.remove('indicator-paused');
         this.elements.liveIndicator.classList.add('active');
+        metronome.onPlaybackStarted();
+    }
+
+    /** Store the preferred audio output device ID across initial boot and engine rebuilds. */
+    setOutputDevice(deviceId: string | null): void {
+        this._outputDeviceId = deviceId || null;
+        if (this.audioManager) {
+            void this.audioManager.setOutputDevice(this._outputDeviceId);
+        }
     }
 
     async play(): Promise<void> {
+        if (this._awaitingLinkBar) return;
         const stops = this._stopPresses;
-        await this._awaitLinkBar();
-        // Stop pressed while waiting for the bar cancels this start.
-        if (this._stopPresses !== stops) return;
+        if (!(await this._waitForLinkBarStart(stops))) return;
         const code = this.editor!.getCode();
-        this.evaluate(code);
+        await this.evaluate(code);
+    }
+
+    private async _waitForLinkBarStart(stops: number): Promise<boolean> {
+        if (!linkSync.active || linkSync.peers === 0) return true;
+        this._awaitingLinkBar = true;
+        this.elements.stopBtn.disabled = false;
+        try {
+            await this._awaitLinkBar();
+        } finally {
+            this._awaitingLinkBar = false;
+        }
+        if (this._stopPresses !== stops) {
+            if (this.playbackState === PlaybackState.Stopped) {
+                this.elements.stopBtn.disabled = true;
+            }
+            return false;
+        }
+        return true;
     }
 
     /**
@@ -1474,8 +1589,9 @@ export class StrudelApp {
      * currentTime kept advancing while the context remained running.
      */
     async resume(): Promise<void> {
-        if (this.playbackState !== PlaybackState.Paused) return;
-        await this._awaitLinkBar();
+        if (this.playbackState !== PlaybackState.Paused || this._awaitingLinkBar) return;
+        const stops = this._stopPresses;
+        if (!(await this._waitForLinkBarStart(stops))) return;
         // The gate yields, so re-check: a Stop during the wait must not be
         // undone by the resume it was racing.
         if (this.playbackState !== PlaybackState.Paused) return;
@@ -1489,6 +1605,10 @@ export class StrudelApp {
      * On first press, initializes audio then plays immediately.
      */
     async togglePlayPause(): Promise<void> {
+        if (this._awaitingLinkBar) {
+            this.stop();
+            return;
+        }
         if (!(await this._engineForTransport())) return;
         switch (this.playbackState) {
             case PlaybackState.Stopped:
@@ -1608,7 +1728,15 @@ export class StrudelApp {
 
     stop(): void {
         this._stopPresses++;
-        if (this.playbackState === PlaybackState.Stopped) return;
+        midiMonitor.allNotesOff();
+        if (this._awaitingLinkBar) {
+            this._awaitingLinkBar = false;
+            this.setStatus('Stopped');
+        }
+        if (this.playbackState === PlaybackState.Stopped) {
+            this.elements.stopBtn.disabled = true;
+            return;
+        }
 
         this.scheduler?.stop();
         this.playbackState = PlaybackState.Stopped;
@@ -1643,6 +1771,7 @@ export class StrudelApp {
     applyBpm(bpm: number): void {
         bpm = Math.max(30, Math.min(300, bpm));
         if (isNaN(bpm)) return;
+        this._exactBpm = bpm;
         // In a Link session every peer follows a local change.
         linkSync.proposeBpm(bpm);
         // The BPM control is a range input with step 1; a fractional string
@@ -1822,6 +1951,8 @@ export class StrudelApp {
         // first so a crash, a sample-set reload, or a quit mid-take still leaves
         // the audio on disk rather than an orphaned partial file.
         await audioRecorder.salvage();
+        midiMonitor.allNotesOff();
+        metronome.onAudioDisposed();
 
         this.playbackState = PlaybackState.Stopped;
         this.latestCycle = 0;
@@ -1865,7 +1996,9 @@ export class StrudelApp {
         this.manifestBuf = null;
         this.manifestCountView = null;
         this._loadedSoundfonts.clear();
+        this._soundfontRetries.clear();
         this._loadedManifestBanks.clear();
+        this._manifestBankRetries.clear();
         this._bankToSetSource.clear();
 
         // Force the ES module to drop the memory

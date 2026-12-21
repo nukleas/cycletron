@@ -37,22 +37,30 @@ const PC_UPPER: [&str; 12] = [
     "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B",
 ];
 
+/// Maximum note count emitted by [`infinity`] / [`infinity_series`].
+pub const MAX_INFINITY_NOTES: usize = 1024;
+/// Maximum cellular-automaton step width per bar.
+pub const MAX_CA_WIDTH: usize = 64;
+/// Maximum cellular-automaton generation count.
+pub const MAX_CA_GENS: usize = 128;
+
 // ---------------------------------------------------------------------------
 // melody — Per Nørgård's infinity series
 // ---------------------------------------------------------------------------
 
 /// Per Nørgård's *infinity series*: a(0)=0, a(2n)=-a(n), a(2n+1)=a(n)+1.
 /// A fractal sequence of semitone offsets — every other term reproduces the
-/// whole line transposed.
+/// whole line transposed. Capped at [`MAX_INFINITY_NOTES`].
 pub fn infinity_series(count: usize) -> Vec<i32> {
+    let count = count.min(MAX_INFINITY_NOTES);
     let mut a: Vec<i32> = Vec::with_capacity(count);
     for n in 0..count {
         let v = if n == 0 {
             0
         } else if n % 2 == 0 {
-            -a[n / 2]
+            a[n / 2].saturating_neg()
         } else {
-            a[n / 2] + 1
+            a[n / 2].saturating_add(1)
         };
         a.push(v);
     }
@@ -60,11 +68,13 @@ pub fn infinity_series(count: usize) -> Vec<i32> {
 }
 
 /// Lower semitone offsets to strudel note tokens relative to a root MIDI number.
+/// Both `root` and every resulting note are clamped to `0..=127`.
 pub fn offsets_to_notes(series: &[i32], root: i32) -> Vec<String> {
+    let root = root.clamp(0, 127);
     series
         .iter()
         .map(|&off| {
-            let midi = root + off;
+            let midi = root.saturating_add(off).clamp(0, 127);
             let name = PC_LOWER[midi.rem_euclid(12) as usize];
             let octave = midi.div_euclid(12) - 1;
             format!("{name}{octave}")
@@ -74,6 +84,8 @@ pub fn offsets_to_notes(series: &[i32], root: i32) -> Vec<String> {
 
 /// Render an infinity-series melody as a `.strudel` document.
 pub fn infinity(count: usize, root: i32) -> String {
+    let count = count.min(MAX_INFINITY_NOTES);
+    let root = root.clamp(0, 127);
     let series = infinity_series(count);
     let offsets = join_ints(&series);
     let pattern = offsets_to_notes(&series, root).join(" ");
@@ -285,8 +297,11 @@ pub fn palindrome(motif: &str) -> String {
 // ---------------------------------------------------------------------------
 
 /// Evolve an elementary cellular automaton (Wolfram numbering) from a single
-/// centre seed, wrapping at the edges. Returns `gens` rows of `width` cells.
+/// centre seed, wrapping at the edges. `width` clamps to `1..=64` and `gens`
+/// clamps to `1..=128`.
 pub fn ca_rows(rule: u8, width: usize, gens: usize) -> Vec<Vec<bool>> {
+    let width = width.clamp(1, MAX_CA_WIDTH);
+    let gens = gens.clamp(1, MAX_CA_GENS);
     let mut row = vec![false; width];
     row[width / 2] = true;
     let mut rows = Vec::with_capacity(gens);
@@ -307,9 +322,8 @@ pub fn ca_rows(rule: u8, width: usize, gens: usize) -> Vec<Vec<bool>> {
 
 /// Render a cellular-automaton-driven evolving rhythm as a `.strudel` document.
 pub fn automaton(rule: u8, width: usize, gens: usize) -> Result<String, String> {
-    if width == 0 || gens == 0 {
-        return Err("width and gens must be > 0".to_string());
-    }
+    let width = width.clamp(1, MAX_CA_WIDTH);
+    let gens = gens.clamp(1, MAX_CA_GENS);
     let rows = ca_rows(rule, width, gens);
     if rows.first().is_none_or(|r| !r.iter().any(|&c| c)) {
         return Err("seed row is silent".to_string());
@@ -436,5 +450,28 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn infinity_and_automaton_clamp_extreme_inputs() {
+        assert_eq!(infinity_series(usize::MAX).len(), MAX_INFINITY_NOTES);
+        let clamped_notes = offsets_to_notes(&[i32::MIN, 0, i32::MAX], i32::MAX);
+        assert_eq!(clamped_notes, vec!["c-1", "g9", "g9"]);
+        let low_root_notes = offsets_to_notes(&[-50, 0, 12], i32::MIN);
+        assert_eq!(low_root_notes, vec!["c-1", "c-1", "c0"]);
+
+        let doc = infinity(100_000, i32::MAX);
+        assert!(doc.contains("note(\""));
+
+        let zero_ca = ca_rows(90, 0, 0);
+        assert_eq!(zero_ca.len(), 1);
+        assert_eq!(zero_ca[0].len(), 1);
+
+        let huge_ca = ca_rows(90, usize::MAX, usize::MAX);
+        assert_eq!(huge_ca.len(), MAX_CA_GENS);
+        assert_eq!(huge_ca[0].len(), MAX_CA_WIDTH);
+
+        assert!(automaton(90, 0, 0).is_ok());
+        assert!(automaton(90, 100_000, 100_000).is_ok());
     }
 }

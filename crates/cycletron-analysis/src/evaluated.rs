@@ -21,6 +21,199 @@ use crate::inspect::{
 /// (the in-app default is 8) for fragments.
 pub const MAX_ANALYSIS_CYCLES: usize = 512;
 
+/// Maximum literal argument accepted for `.chop(N)` or `.ply(N)` before
+/// rejecting event amplification ahead of evaluation.
+pub const MAX_CHOP_PLY: usize = 4096;
+
+/// Cumulative hap ceiling across all queried cycles in [`Evaluated::new`] and
+/// [`crate::length::detect_pattern_length`].
+pub const MAX_EVALUATED_HAPS: usize = 250_000;
+
+/// Fast source pre-check rejecting literal `.chop(N)` or `.ply(N)` arguments
+/// above [`MAX_CHOP_PLY`], ignoring occurrences inside `//` or `/* */` comments
+/// and unrelated string literals.
+pub fn check_amplification_bounds(code: &str) -> Result<(), String> {
+    let bytes = code.as_bytes();
+    let mut i = 0usize;
+
+    // Skip optional YAML frontmatter at top of file.
+    if code.starts_with("---\n") || code.starts_with("---\r\n") {
+        let mut pos = if code.starts_with("---\r\n") { 5 } else { 4 };
+        while pos < bytes.len() {
+            let line_end = code[pos..]
+                .find('\n')
+                .map_or(bytes.len(), |off| pos + off + 1);
+            if code[pos..line_end].trim() == "---" {
+                i = line_end;
+                break;
+            }
+            pos = line_end;
+        }
+    }
+
+    let mut prev_ident = "";
+    let mut prev_was_dot = false;
+
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b.is_ascii_whitespace() {
+            i += 1;
+            continue;
+        }
+        if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
+            i += 2;
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'*' {
+            i += 2;
+            while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                i += 1;
+            }
+            i = (i + 2).min(bytes.len());
+            continue;
+        }
+        if matches!(b, b'"' | b'\'' | b'`') {
+            i = skip_quoted(bytes, i);
+            prev_ident = "";
+            prev_was_dot = false;
+            continue;
+        }
+        if b == b'.' {
+            prev_was_dot = true;
+            i += 1;
+            continue;
+        }
+        if b.is_ascii_alphabetic() || b == b'_' {
+            let start = i;
+            i += 1;
+            while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                i += 1;
+            }
+            let ident = &code[start..i];
+            let is_decl_name =
+                !prev_was_dot && matches!(prev_ident, "function" | "const" | "let" | "var");
+            if !is_decl_name && matches!(ident, "chop" | "ply") {
+                let p = skip_ws_and_comments(bytes, i);
+                if bytes.get(p) == Some(&b'(') {
+                    check_chop_ply_arg(code, ident, p + 1)?;
+                }
+            }
+            prev_ident = ident;
+            prev_was_dot = false;
+            continue;
+        }
+        prev_ident = "";
+        prev_was_dot = false;
+        i += 1;
+    }
+    Ok(())
+}
+
+fn skip_quoted(bytes: &[u8], open_idx: usize) -> usize {
+    let q = bytes[open_idx];
+    let mut i = open_idx + 1;
+    while i < bytes.len() {
+        if bytes[i] == b'\\' {
+            i = (i + 2).min(bytes.len());
+            continue;
+        }
+        if bytes[i] == q {
+            return i + 1;
+        }
+        i += 1;
+    }
+    bytes.len()
+}
+
+fn skip_ws_and_comments(bytes: &[u8], mut i: usize) -> usize {
+    while i < bytes.len() {
+        if bytes[i].is_ascii_whitespace() {
+            i += 1;
+        } else if bytes[i] == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
+            i += 2;
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+        } else if bytes[i] == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'*' {
+            i += 2;
+            while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                i += 1;
+            }
+            i = (i + 2).min(bytes.len());
+        } else {
+            break;
+        }
+    }
+    i
+}
+
+fn check_chop_ply_arg(code: &str, method: &str, after_open: usize) -> Result<(), String> {
+    let bytes = code.as_bytes();
+    let arg_start = skip_ws_and_comments(bytes, after_open);
+    if arg_start >= bytes.len() {
+        return Ok(());
+    }
+    if matches!(bytes[arg_start], b'"' | b'\'' | b'`') {
+        let str_end = skip_quoted(bytes, arg_start);
+        if str_end > arg_start + 1 && bytes.get(str_end - 1) == Some(&bytes[arg_start]) {
+            let inner = &code[arg_start + 1..str_end - 1];
+            for tok in inner.split(|c: char| {
+                c.is_whitespace() || matches!(c, '<' | '>' | '[' | ']' | '{' | '}' | ',' | '|')
+            }) {
+                let base = tok.split(['*', '!', '@', '/']).next().unwrap_or(tok).trim();
+                if !base.is_empty()
+                    && base.chars().all(|c| c.is_ascii_digit() || c == '.')
+                    && let Ok(v) = base.parse::<f64>()
+                    && (!v.is_finite() || v > MAX_CHOP_PLY as f64)
+                {
+                    return Err(format!(
+                        ".{method}({base}) exceeds the {MAX_CHOP_PLY} slice limit; use {MAX_CHOP_PLY} or lower."
+                    ));
+                }
+            }
+        }
+        return Ok(());
+    }
+
+    let mut j = arg_start;
+    if matches!(bytes.get(j), Some(b'+' | b'-')) {
+        j += 1;
+    }
+    let digits_start = j;
+    let mut saw_digit = false;
+    while j < bytes.len() && (bytes[j].is_ascii_digit() || bytes[j] == b'.' || bytes[j] == b'_') {
+        saw_digit |= bytes[j].is_ascii_digit();
+        j += 1;
+    }
+    if !saw_digit {
+        return Ok(());
+    }
+    let after_num = skip_ws_and_comments(bytes, j);
+    if !matches!(bytes.get(after_num), Some(b')' | b',')) {
+        return Ok(());
+    }
+    let raw = code[arg_start..j].trim();
+    let cleaned: String = code[digits_start..j]
+        .chars()
+        .filter(|&c| c != '_')
+        .collect();
+    let is_neg = bytes[arg_start] == b'-';
+    if !is_neg {
+        match cleaned.parse::<f64>() {
+            Ok(v) if v.is_finite() && v <= MAX_CHOP_PLY as f64 => {}
+            _ => {
+                return Err(format!(
+                    ".{method}({raw}) exceeds the {MAX_CHOP_PLY} slice limit; use {MAX_CHOP_PLY} or lower."
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// A pattern evaluated once over a fixed cycle window: the raw per-cycle haps
 /// (unfiltered — sustained and continuous events included) plus the folded
 /// [`PatternDigest`].
@@ -37,13 +230,29 @@ impl Evaluated {
     /// Parse + execute once, query `cycles` cycles once (clamped to
     /// `1..=`[`MAX_ANALYSIS_CYCLES`]), and fold the digest.
     pub fn new(code: &str, cycles: usize) -> Result<Self, String> {
+        check_amplification_bounds(code)?;
         let cycles = cycles.clamp(1, MAX_ANALYSIS_CYCLES);
         let out = execute(code)?;
-        let bpm = out.tempo.map(|t| t.to_bpm());
-        let seconds_per_cycle = out.tempo.map(|t| 1.0 / t.cps);
-        let haps: Vec<Vec<Hap<Value>>> = (0..cycles)
-            .map(|c| out.pattern.query_arc(c as i32, c as i32 + 1))
-            .collect();
+        let tempo = out.tempo.filter(|t| t.cps.is_finite() && t.cps > 0.0);
+        let bpm = tempo
+            .map(|t| t.to_bpm())
+            .filter(|b| b.is_finite() && *b > 0.0);
+        let seconds_per_cycle = tempo
+            .map(|t| 1.0 / t.cps)
+            .filter(|s| s.is_finite() && *s > 0.0);
+        let mut haps: Vec<Vec<Hap<Value>>> = Vec::with_capacity(cycles);
+        let mut total_haps = 0usize;
+        for c in 0..cycles {
+            let cycle_haps = out.pattern.query_arc(c as i32, c as i32 + 1);
+            total_haps = total_haps.saturating_add(cycle_haps.len());
+            if total_haps > MAX_EVALUATED_HAPS {
+                return Err(format!(
+                    "Pattern generates more than {MAX_EVALUATED_HAPS} events across {} cycle(s); lower chop, ply, or fast multipliers.",
+                    c + 1
+                ));
+            }
+            haps.push(cycle_haps);
+        }
         let digest = fold_digest(&haps, bpm, seconds_per_cycle);
         Ok(Self {
             code: code.to_string(),

@@ -223,6 +223,22 @@ fn resolve_for_containment(path: &Path, floor: Option<&Path>) -> Option<PathBuf>
     Some(resolved)
 }
 
+/// Normalize `path` for authorization and containment checks without failing
+/// when a target file does not exist yet: convert relative paths against the
+/// current working directory, canonicalize the deepest existing ancestor
+/// (failing closed on broken symlinks), and fold remaining segments lexically.
+pub fn normalize_path(path: &Path) -> Option<PathBuf> {
+    if path.as_os_str().is_empty() {
+        return None;
+    }
+    let abs = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::path::absolute(path).ok()?
+    };
+    resolve_for_containment(&abs, None)
+}
+
 /// True iff `candidate` (after canonicalisation, when possible) lies under
 /// `root`. Used as a path-traversal guard for frontend-supplied paths.
 pub fn within(root: &Path, candidate: &Path) -> bool {

@@ -139,7 +139,7 @@ pub fn hear(code: &str, samples: &SampleSetPaths, opts: HearOptions) -> Result<H
         }
     }
 
-    let disagreements = match (&predicted_mix, mix.silent) {
+    let disagreements = match (&predicted_mix, mix.silent || mix.non_finite_samples > 0) {
         (Some(pred), false) => disagreements(pred, &mix.pink),
         _ => Vec::new(),
     };
@@ -183,6 +183,19 @@ pub fn measured_findings(mix: &Measured, clipped: u64) -> Vec<Finding> {
             message,
         });
     };
+    if mix.non_finite_samples > 0 {
+        push(
+            &mut out,
+            "warn",
+            "non-finite-audio",
+            format!(
+                "{} non-finite sample(s) occurred in the mix render — check pan range, filter \
+                 resonance, or extreme distortion and gain values.",
+                mix.non_finite_samples
+            ),
+        );
+        return out;
+    }
     if clipped > 0 {
         push(
             &mut out,
@@ -375,7 +388,13 @@ pub fn report_to_text(r: &HearReport) -> String {
             r.mix.level_db[i]
         );
     }
-    if r.mix.silent {
+    if r.mix.non_finite_samples > 0 {
+        let _ = writeln!(
+            s,
+            "  ({} non-finite sample(s) — spectrum unavailable)",
+            r.mix.non_finite_samples
+        );
+    } else if r.mix.silent {
         s.push_str("  (silent render — no spectrum)\n");
     } else {
         let _ = writeln!(
@@ -396,6 +415,14 @@ pub fn report_to_text(r: &HearReport) -> String {
             } else {
                 format!("{} ({})", st.name, st.sounds.join(", "))
             };
+            if st.measured.non_finite_samples > 0 {
+                let _ = writeln!(
+                    s,
+                    "  {label:<24} non-finite audio ({} bad sample(s))",
+                    st.measured.non_finite_samples
+                );
+                continue;
+            }
             if st.measured.silent {
                 let _ = writeln!(
                     s,
@@ -661,5 +688,17 @@ mod tests {
                 .unwrap_err()
                 .contains("empty")
         );
+    }
+
+    #[test]
+    fn non_finite_samples_emit_non_finite_audio_finding_and_serialize() {
+        let m = measure(&[0.2, f32::NAN, -0.2, f32::INFINITY], 44_100);
+        assert!(!m.silent);
+        assert_eq!(m.non_finite_samples, 2);
+        let findings = measured_findings(&m, 1);
+        assert_eq!(findings.len(), 1);
+        assert_eq!(findings[0].code, "non-finite-audio");
+        assert_eq!(findings[0].severity, "warn");
+        assert!(serde_json::to_value(&m).is_ok());
     }
 }

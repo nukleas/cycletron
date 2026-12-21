@@ -385,29 +385,105 @@ fn looks_like_chord_symbol(s: &str) -> bool {
         || tail.chars().all(|c| c.is_ascii_digit())
 }
 
-/// Strip `//`-to-end-of-line comments (blanking them, keeping line structure)
-/// so source-level token counting ignores prose and `// @track` markers.
-fn strip_line_comments(code: &str) -> String {
-    code.lines()
-        .map(|line| match line.find("//") {
-            Some(i) => &line[..i],
-            None => line,
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
+/// Strip `//` line comments and `/* ... */` block comments (keeping line
+/// structure and string literals intact) so source-level token counting
+/// ignores prose and `// @track` markers.
+fn strip_comments(code: &str) -> String {
+    let bytes = code.as_bytes();
+    let mut out = String::with_capacity(code.len());
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if matches!(b, b'"' | b'\'' | b'`') {
+            let start = i;
+            i += 1;
+            while i < bytes.len() {
+                if bytes[i] == b'\\' {
+                    i = (i + 2).min(bytes.len());
+                    continue;
+                }
+                if bytes[i] == b {
+                    i += 1;
+                    break;
+                }
+                i += 1;
+            }
+            out.push_str(&code[start..i]);
+            continue;
+        }
+        if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
+            i += 2;
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'*' {
+            i += 2;
+            while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                if bytes[i] == b'\n' {
+                    out.push('\n');
+                }
+                i += 1;
+            }
+            i = (i + 2).min(bytes.len());
+            continue;
+        }
+        let ch = code[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+fn lint_tempo_directives(stripped: &str, findings: &mut Vec<Finding>) {
+    let bytes = stripped.as_bytes();
+    for directive in ["setbpm", "setcpm", "setcps"] {
+        let mut from = 0usize;
+        while let Some(rel) = stripped[from..].find(directive) {
+            let at = from + rel;
+            let after = at + directive.len();
+            let before_ok =
+                at == 0 || (!bytes[at - 1].is_ascii_alphanumeric() && bytes[at - 1] != b'_');
+            let after_ok = after >= bytes.len()
+                || (!bytes[after].is_ascii_alphanumeric() && bytes[after] != b'_');
+            if before_ok && after_ok {
+                let mut p = after;
+                while p < bytes.len() && bytes[p].is_ascii_whitespace() {
+                    p += 1;
+                }
+                if bytes.get(p) == Some(&b'(')
+                    && let Some(close_rel) = stripped[p + 1..].find(')')
+                {
+                    let raw_arg = stripped[p + 1..p + 1 + close_rel].trim();
+                    if !raw_arg.is_empty()
+                        && let Ok(val) = raw_arg.parse::<f64>()
+                        && !(val.is_finite() && val > 0.0)
+                    {
+                        findings.push(Finding {
+                            severity: "warn".to_string(),
+                            code: "invalid-tempo".to_string(),
+                            message: format!(
+                                "{directive}({raw_arg}) sets a non-positive tempo — use a positive number such as setbpm(120)."
+                            ),
+                        });
+                    }
+                }
+            }
+            from = after;
+        }
+    }
 }
 
 /// Source-level lints for silent failures the digest can't see. Today: a
 /// `chord(...)` with no matching `.voicing()` — the chord symbol never
 /// expands to pitches, so the layer is silent even though the sound name on
 /// the chain is legal (the digest-level check only catches the
-/// symbol-used-AS-sound case).
+/// symbol-used-AS-sound case) — plus non-positive `setbpm`/`setcpm`/`setcps`.
 pub fn lint_source(code: &str) -> Vec<Finding> {
     let mut findings = Vec::new();
-    // Count only in executable code — a `chord(...)` mentioned in a `//` comment
-    // (or a `// @track` marker) must not trip the lint. Mini-notation strings
-    // never contain `//`, so a plain line-comment strip is safe here.
-    let stripped = strip_line_comments(code);
+    let stripped = strip_comments(code);
+    lint_tempo_directives(&stripped, &mut findings);
     let chords = stripped.matches("chord(").count();
     let voicings = stripped.matches(".voicing(").count();
     if chords > voicings {

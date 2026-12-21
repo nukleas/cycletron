@@ -36,9 +36,9 @@ use std::collections::HashMap;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, SyncSender, TrySendError};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
@@ -56,6 +56,11 @@ const RESERVED_MEMORY: u64 = 2 << 30;
 const DISK_MARGIN: u64 = 512 << 20;
 /// Seconds without a word from any window before giving up.
 const FIRST_CALL_TIMEOUT_SECS: u64 = 30;
+/// Seconds an active render window may go without IPC progress before failing.
+const WORKER_WATCHDOG_TIMEOUT_SECS: u64 = 120;
+const WORKER_WATCHDOG_POLL_SECS: u64 = 5;
+const EVEN_DIMENSIONS_ERR: &str =
+    "Video width and height must be even numbers (for example 1920x1080).";
 const PREVIEW_WIDTH: f64 = 480.0;
 const PREVIEW_HEIGHT: f64 = 270.0;
 
@@ -73,7 +78,16 @@ pub struct Flags {
     pub fresh: bool,
     /// Show the render windows even where they can render hidden.
     pub preview: bool,
+    /// Enforce `trusted-viz-packs.json` digest checks (set when spawned by the desktop app).
+    pub require_trusted_viz: bool,
     pub progress: Progress,
+}
+
+fn validate_video_dimensions(width: u32, height: u32) -> Result<(), String> {
+    if width < 2 || height < 2 || !width.is_multiple_of(2) || !height.is_multiple_of(2) {
+        return Err(EVEN_DIMENSIONS_ERR.into());
+    }
+    Ok(())
 }
 
 /// The encode, by file size. The show file's `quality` names the same three.
@@ -185,6 +199,7 @@ pub fn parse(args: &[String]) -> Result<Flags, String> {
         jobs: 0,
         fresh: false,
         preview: false,
+        require_trusted_viz: false,
         progress: Progress::Text,
     };
     let mut positional = Vec::new();
@@ -214,7 +229,10 @@ pub fn parse(args: &[String]) -> Result<Flags, String> {
                     .ok_or("--size takes WIDTHxHEIGHT, e.g. 1920x1080")?;
                 let size = (w.parse().ok(), h.parse().ok());
                 flags.size = match size {
-                    (Some(w), Some(h)) if w > 0 && h > 0 => Some((w, h)),
+                    (Some(w), Some(h)) if w > 0 && h > 0 => {
+                        validate_video_dimensions(w, h)?;
+                        Some((w, h))
+                    }
                     _ => return Err("--size takes WIDTHxHEIGHT, e.g. 1920x1080".into()),
                 };
             }
@@ -242,6 +260,7 @@ pub fn parse(args: &[String]) -> Result<Flags, String> {
             }
             "--fresh" => flags.fresh = true,
             "--preview" => flags.preview = true,
+            "--require-trusted-viz" | "--gui" => flags.require_trusted_viz = true,
             "--progress" => {
                 flags.progress = match value(&mut it, "--progress")?.as_str() {
                     "json" => Progress::Json,
@@ -314,11 +333,11 @@ pub fn run(flags: Flags, context: tauri::Context<tauri::Wry>) -> u8 {
         .on_page_load(|webview, payload| {
             if payload.event() == tauri::webview::PageLoadEvent::Started {
                 let render = webview.state::<Render>();
-                *render
-                    .epochs
-                    .lock()
-                    .entry(webview.label().to_string())
-                    .or_insert(0) += 1;
+                let label = webview.label().to_string();
+                *render.epochs.lock().entry(label.clone()).or_insert(0) += 1;
+                if let Some(worker) = render.workers.lock().get_mut(&label) {
+                    worker.packs_sent = false;
+                }
             }
         })
         .setup(move |app| {
@@ -329,11 +348,13 @@ pub fn run(flags: Flags, context: tauri::Context<tauri::Wry>) -> u8 {
             app.manage(render);
             // Tiled from the top left, three a row, when they show.
             for k in 0..jobs {
+                let expected_url = url.clone();
                 let window = WebviewWindowBuilder::new(
                     app,
                     format!("render-{k}"),
                     WebviewUrl::External(url.clone()),
                 )
+                .on_navigation(move |nav_url| crate::is_allowed_navigation(nav_url, &expected_url))
                 .title(format!("Cycletron render {}", k + 1))
                 .inner_size(PREVIEW_WIDTH, PREVIEW_HEIGHT)
                 .position(
@@ -368,6 +389,21 @@ pub fn run(flags: Flags, context: tauri::Context<tauri::Wry>) -> u8 {
                             dev_hint()
                         ),
                     );
+                }
+            });
+            let watchdog_handle = app.handle().clone();
+            std::thread::spawn(move || {
+                let timeout = Duration::from_secs(WORKER_WATCHDOG_TIMEOUT_SECS);
+                loop {
+                    std::thread::sleep(Duration::from_secs(WORKER_WATCHDOG_POLL_SECS));
+                    let render = watchdog_handle.state::<Render>();
+                    if render.stopped.load(Ordering::SeqCst) || *render.finished.lock() {
+                        break;
+                    }
+                    if let Some(reason) = render.check_stalled_workers(Instant::now(), timeout) {
+                        fail(&watchdog_handle, &reason);
+                        break;
+                    }
                 }
             });
             let handle = app.handle().clone();
@@ -652,12 +688,17 @@ struct Render {
     unthrottled: bool,
     show_text: String,
     show_dir: PathBuf,
+    show_root: PathBuf,
+    library_root: PathBuf,
     home: PathBuf,
     cache: PathBuf,
-    /// The bundled sample set and the enabled packs' banks, for exports.
+    /// Active sample set id and its resolved manifests (plus enabled pack banks), for exports.
+    sample_set_id: String,
     samples: cycletron_render::SampleSetPaths,
     packs: Vec<PackSource>,
     plan: Mutex<Plan>,
+    /// Number of `render_songs` invocations actively exporting audio in Rust.
+    songs_exporting: AtomicUsize,
     /// Flips to true once the schedule exists; `render_next` waits on it.
     ready: tokio::sync::watch::Sender<bool>,
     songs: Mutex<Vec<SongPlan>>,
@@ -680,8 +721,11 @@ struct Render {
 
 enum Plan {
     Unclaimed,
-    /// The window parsing the show.
-    Claimed(String),
+    /// The window parsing the show, and its most recent IPC heartbeat.
+    Claimed {
+        by: String,
+        last_activity: Instant,
+    },
     Ready(Schedule),
 }
 
@@ -788,6 +832,8 @@ struct Worker {
     tx: Option<SyncSender<Vec<u8>>>,
     writer: Option<std::thread::JoinHandle<Result<(), String>>>,
     packs_sent: bool,
+    last_activity: Option<Instant>,
+    hidden: bool,
 }
 
 impl Render {
@@ -811,12 +857,22 @@ impl Render {
             .map(|d| d.join("cycletron").join("performance"))
             .unwrap_or_else(|_| home.join(".cache").join("cycletron").join("performance"));
         let data_dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
-        let library = crate::library::LibrarySettings::load_or_default(&data_dir).root;
-        let packs = packs_for(&flags.show, &library)?;
-        let samples = cycletron_render::SampleSetPaths::Cycletron {
-            manifest: crate::cli::bundled_manifest(app.package_info())?,
-            packs: banks_for(&flags.show, &library, &cache.with_file_name("pack-banks"))?,
-        };
+        let library_root = crate::library::LibrarySettings::load_or_default(&data_dir).root;
+        let show_root = show_pack(&flags.show)?
+            .map(|(d, _)| d)
+            .unwrap_or_else(|| show_dir.clone());
+        let trusted_data_dir = flags.require_trusted_viz.then_some(data_dir.as_path());
+        let packs = packs_for(&flags.show, &library_root, trusted_data_dir)?;
+        let pack_banks = banks_for(
+            &flags.show,
+            &library_root,
+            &cache.with_file_name("pack-banks"),
+        )?;
+        let active_set = crate::settings::UserSettings::load(&data_dir)
+            .samples
+            .active;
+        let (sample_set_id, samples) =
+            crate::sample_sets::paths_for_active_or_bundled(app, &active_set, pack_banks)?;
         let (ready, _) = tokio::sync::watch::channel(false);
         Ok(Self {
             flags,
@@ -824,11 +880,15 @@ impl Render {
             unthrottled,
             show_text,
             show_dir,
+            show_root,
+            library_root,
             home,
             cache,
+            sample_set_id,
             samples,
             packs,
             plan: Mutex::new(Plan::Unclaimed),
+            songs_exporting: AtomicUsize::new(0),
             ready,
             songs: Mutex::new(Vec::new()),
             workers: Mutex::new(HashMap::new()),
@@ -892,28 +952,80 @@ impl Render {
         self.first_call.lock().get_or_insert_with(Instant::now);
     }
 
+    fn touch_worker(&self, label: &str) {
+        if let Some(worker) = self.workers.lock().get_mut(label)
+            && worker.chunk.is_some()
+        {
+            worker.last_activity = Some(Instant::now());
+        }
+    }
+
+    fn check_stalled_workers(&self, now: Instant, timeout: Duration) -> Option<String> {
+        let exporting = self.songs_exporting.load(Ordering::SeqCst) > 0;
+        let claimed_activity = match &*self.plan.lock() {
+            Plan::Claimed { last_activity, .. } => Some(*last_activity),
+            _ => None,
+        };
+        let workers = self.workers.lock();
+        let active_workers: Vec<(bool, Option<Instant>)> = workers
+            .values()
+            .filter(|w| w.chunk.is_some())
+            .map(|w| (w.hidden && !self.unthrottled, w.last_activity))
+            .collect();
+        detect_watchdog_stall(claimed_activity, exporting, &active_workers, now, timeout)
+    }
+
     fn worker_packs(&self, label: &str) -> Vec<PackSource> {
         let mut workers = self.workers.lock();
         let worker = workers.entry(label.to_string()).or_default();
-        if worker.packs_sent {
-            Vec::new()
-        } else {
-            worker.packs_sent = true;
-            self.packs.clone()
-        }
+        take_worker_packs(worker, &self.packs)
     }
 }
 
-/// The pack the show sits in: the nearest `pack.json` above the show file.
-fn show_pack(show: &Path) -> Result<Option<(PathBuf, crate::packs::PackManifest)>, String> {
-    let mut dir = show.parent();
-    while let Some(d) = dir {
-        if d.join("pack.json").is_file() {
-            return Ok(Some((d.to_path_buf(), crate::packs::parse_manifest(d)?)));
-        }
-        dir = d.parent();
+fn take_worker_packs(worker: &mut Worker, packs: &[PackSource]) -> Vec<PackSource> {
+    if worker.packs_sent {
+        Vec::new()
+    } else {
+        worker.packs_sent = true;
+        packs.to_vec()
     }
-    Ok(None)
+}
+
+fn detect_watchdog_stall(
+    claimed_activity: Option<Instant>,
+    songs_exporting: bool,
+    active_workers: &[(bool, Option<Instant>)],
+    now: Instant,
+    timeout: Duration,
+) -> Option<String> {
+    if let Some(last) = claimed_activity
+        && !songs_exporting
+        && now.saturating_duration_since(last) > timeout
+    {
+        return Some(
+            "A video render window stopped responding while preparing the show. Try rendering again."
+                .into(),
+        );
+    }
+    for &(paused_hidden, last) in active_workers {
+        if paused_hidden {
+            continue;
+        }
+        if let Some(last) = last
+            && now.saturating_duration_since(last) > timeout
+        {
+            return Some(
+                "A video render window stopped responding for over 2 minutes. Try rendering again, or lower the number of render jobs."
+                    .into(),
+            );
+        }
+    }
+    None
+}
+
+/// The pack the show sits in: at most 3 parent levels above `show`, confined within that pack.
+fn show_pack(show: &Path) -> Result<Option<(PathBuf, crate::packs::PackManifest)>, String> {
+    crate::packs::find_show_pack(show)
 }
 
 /// The sample banks a show renders with, as manifests under `dir`: its own
@@ -936,11 +1048,25 @@ fn banks_for(show: &Path, library: &Path, dir: &Path) -> Result<Vec<PathBuf>, St
 }
 
 /// The packs a show renders with: the ones of the nearest `pack.json` above
-/// the show file, then the library's enabled packs, each built viz folder
-/// once by id. The app loads the library's packs the same way.
-fn packs_for(show: &Path, library: &Path) -> Result<Vec<PackSource>, String> {
+/// the show file (within 3 ancestor levels), then the library's enabled packs,
+/// each built viz folder once by id. When `trusted_data_dir` is `Some`,
+/// visualizer JS must match `{data_dir}/trusted-viz-packs.json`.
+fn packs_for(
+    show: &Path,
+    library: &Path,
+    trusted_data_dir: Option<&Path>,
+) -> Result<Vec<PackSource>, String> {
     let mut out: Vec<PackSource> = Vec::new();
     let mut add = |dir: &Path, m: &crate::packs::PackManifest| -> Result<(), String> {
+        if !m.viz.is_empty()
+            && let Some(data_dir) = trusted_data_dir
+            && !crate::packs::is_viz_trusted(Some(data_dir), dir, m)
+        {
+            return Err(format!(
+                "Visualizer pack '{}' is not trusted yet. Install or enable it in Samples → Packs first.",
+                m.name
+            ));
+        }
         for v in crate::packs::viz_entries(dir, m) {
             if out.iter().any(|p| p.id == v.id) {
                 continue;
@@ -968,6 +1094,69 @@ fn packs_for(show: &Path, library: &Path) -> Result<Vec<PackSource>, String> {
     Ok(out)
 }
 
+fn validate_show_song_paths(
+    source: &Path,
+    performance_dir: Option<&Path>,
+    show_root: &Path,
+    library_root: &Path,
+) -> Result<(), String> {
+    let is_song_ext = source
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("strudel") || e.eq_ignore_ascii_case("js"));
+    if !is_song_ext {
+        return Err(format!(
+            "{}: song source must be a .strudel or .js file",
+            source.display()
+        ));
+    }
+    let in_bounds = |p: &Path| {
+        (!show_root.as_os_str().is_empty() && crate::library::within(show_root, p))
+            || (!library_root.as_os_str().is_empty() && crate::library::within(library_root, p))
+    };
+    if !in_bounds(source) {
+        return Err(format!(
+            "{}: song path is outside the show folder and library",
+            source.display()
+        ));
+    }
+    if let Some(perf_dir) = performance_dir {
+        if !in_bounds(perf_dir) {
+            return Err(format!(
+                "{}: performance folder is outside the show folder and library",
+                perf_dir.display()
+            ));
+        }
+        let perf_json = perf_dir.join("performance.json");
+        if !crate::library::within(perf_dir, &perf_json) {
+            return Err(format!(
+                "{}: performance.json escapes its performance folder",
+                perf_json.display()
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn validate_performance_audio_path(dir: &Path, audio_rel: &str) -> Result<PathBuf, String> {
+    let audio_path = dir.join(audio_rel);
+    let is_wav = audio_path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("wav"));
+    if !is_wav {
+        return Err(format!(
+            "{audio_rel}: performance audio must be a .wav file"
+        ));
+    }
+    if !crate::library::within(dir, &audio_path) {
+        return Err(format!(
+            "{audio_rel}: performance audio escapes its performance folder"
+        ));
+    }
+    Ok(audio_path)
+}
+
 // ---------------------------------------------------------------------------
 // Commands
 // ---------------------------------------------------------------------------
@@ -987,9 +1176,16 @@ fn render_plan(window: tauri::Window, render: State<'_, Render>) -> Option<PlanR
     let label = window.label().to_string();
     {
         let mut plan = render.plan.lock();
-        match &*plan {
-            Plan::Unclaimed => *plan = Plan::Claimed(label.clone()),
-            Plan::Claimed(by) if *by == label => {}
+        match &mut *plan {
+            Plan::Unclaimed => {
+                *plan = Plan::Claimed {
+                    by: label.clone(),
+                    last_activity: Instant::now(),
+                };
+            }
+            Plan::Claimed { by, last_activity } if *by == label => {
+                *last_activity = Instant::now();
+            }
             _ => return None,
         }
     }
@@ -1031,8 +1227,23 @@ async fn render_songs(
     render: State<'_, Render>,
 ) -> Result<Vec<SongForm>, String> {
     render.touch();
+    if let Plan::Claimed { last_activity, .. } = &mut *render.plan.lock() {
+        *last_activity = Instant::now();
+    }
+    render.songs_exporting.fetch_add(1, Ordering::SeqCst);
+    struct ExportGuard<'a>(&'a AtomicUsize);
+    impl Drop for ExportGuard<'_> {
+        fn drop(&mut self) {
+            self.0.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+    let _exporting = ExportGuard(&render.songs_exporting);
+
     let cache = render.cache.clone();
+    let sample_set_id = render.sample_set_id.clone();
     let samples = render.samples.clone();
+    let show_root = render.show_root.clone();
+    let library_root = render.library_root.clone();
     let fresh = render.flags.fresh;
     let progress = render.flags.progress;
     let plans = tauri::async_runtime::spawn_blocking(move || -> Result<Vec<SongPlan>, String> {
@@ -1041,21 +1252,44 @@ async fn render_songs(
                 .iter()
                 .map(|song| {
                     let cache = &cache;
+                    let sample_set_id = sample_set_id.as_str();
                     let samples = &samples;
+                    let show_root = show_root.as_path();
+                    let library_root = library_root.as_path();
                     scope.spawn(move || -> Result<SongPlan, String> {
                         let source = PathBuf::from(&song.source);
-                        let dir = match &song.performance {
-                            Some(dir) => PathBuf::from(dir),
-                            None => {
-                                exported(&source, song.passes, cache, fresh, samples, progress)?
-                            }
+                        let explicit_perf = song.performance.as_deref().map(PathBuf::from);
+                        validate_show_song_paths(
+                            &source,
+                            explicit_perf.as_deref(),
+                            show_root,
+                            library_root,
+                        )?;
+                        let dir = match explicit_perf {
+                            Some(dir) => dir,
+                            None => exported(
+                                &source,
+                                song.passes,
+                                cache,
+                                fresh,
+                                sample_set_id,
+                                samples,
+                                progress,
+                            )?,
                         };
                         let json = dir.join("performance.json");
+                        if !crate::library::within(&dir, &json) {
+                            return Err(format!(
+                                "{}: performance.json escapes its folder",
+                                json.display()
+                            ));
+                        }
                         let performance: PerformanceFile = serde_json::from_str(
                             &std::fs::read_to_string(&json)
                                 .map_err(|e| format!("read {}: {e}", json.display()))?,
                         )
                         .map_err(|e| format!("{}: {e}", json.display()))?;
+                        validate_performance_audio_path(&dir, &performance.audio)?;
                         Ok(SongPlan {
                             index: song.index,
                             source,
@@ -1080,6 +1314,9 @@ async fn render_songs(
     })
     .await
     .map_err(|e| e.to_string())??;
+    if let Plan::Claimed { last_activity, .. } = &mut *render.plan.lock() {
+        *last_activity = Instant::now();
+    }
     let forms = plans
         .iter()
         .map(|p| SongForm {
@@ -1104,28 +1341,51 @@ async fn render_songs(
     Ok(forms)
 }
 
+fn song_export_cache_key(
+    song_text: &str,
+    passes: usize,
+    sample_set_id: &str,
+    samples: &cycletron_render::SampleSetPaths,
+) -> String {
+    use sha2::Digest as _;
+    let mut hasher = sha2::Sha256::new();
+    hasher.update(song_text.as_bytes());
+    hasher.update(format!("passes={passes};set={sample_set_id};").as_bytes());
+    match samples {
+        cycletron_render::SampleSetPaths::Cycletron { manifest, packs } => {
+            hasher.update(manifest.to_string_lossy().as_bytes());
+            hasher.update([0]);
+            hasher.update(std::fs::read(manifest).unwrap_or_default());
+            for bank in packs {
+                hasher.update(bank.to_string_lossy().as_bytes());
+                hasher.update([0]);
+                hasher.update(std::fs::read(bank).unwrap_or_default());
+            }
+        }
+        cycletron_render::SampleSetPaths::Strudel { manifests } => {
+            for manifest in manifests {
+                hasher.update(manifest.to_string_lossy().as_bytes());
+                hasher.update([0]);
+                hasher.update(std::fs::read(manifest).unwrap_or_default());
+            }
+        }
+    }
+    hex(&hasher.finalize()[..8])
+}
+
 /// The song's export from the cache, made first when its file changed (or `--fresh`).
 fn exported(
     source: &Path,
     passes: usize,
     cache: &Path,
     fresh: bool,
+    sample_set_id: &str,
     samples: &cycletron_render::SampleSetPaths,
     progress: Progress,
 ) -> Result<PathBuf, String> {
-    use sha2::Digest as _;
     let text = std::fs::read_to_string(source)
         .map_err(|e| format!("can't read {}: {e}", source.display()))?;
-    let mut hasher = sha2::Sha256::new();
-    hasher.update(text.as_bytes());
-    hasher.update(format!("passes={passes}").as_bytes());
-    // A pack's banks changing (a new sample, a sample removed) re-exports the song.
-    if let cycletron_render::SampleSetPaths::Cycletron { packs, .. } = samples {
-        for bank in packs {
-            hasher.update(std::fs::read(bank).unwrap_or_default());
-        }
-    }
-    let key = hex(&hasher.finalize()[..8]);
+    let key = song_export_cache_key(&text, passes, sample_set_id, samples);
     let stem = source.file_stem().unwrap_or_default().to_string_lossy();
     let dir = cache.join(format!("{stem}-{key}"));
     if dir.join("performance.json").is_file() && !fresh {
@@ -1200,6 +1460,7 @@ fn render_cues(payload: CuesPayload, render: State<'_, Render>) -> Result<(), St
         .size
         .or(payload.size.map(|s| (s.width, s.height)))
         .unwrap_or((1920, 1080));
+    validate_video_dimensions(width, height)?;
     let quality = match (flags.quality, payload.quality.as_deref()) {
         (Some(q), _) => q,
         (None, Some(q)) => {
@@ -1392,15 +1653,17 @@ async fn render_next(
     let mut ready = render.ready.subscribe();
     ready.wait_for(|r| *r).await.map_err(|e| e.to_string())?;
     let label = window.label().to_string();
-    let packs = render.worker_packs(&label);
     let mut plan = render.plan.lock();
     let Plan::Ready(schedule) = &mut *plan else {
         return Err("no schedule".into());
     };
     let mut workers = render.workers.lock();
     let worker = workers.entry(label.clone()).or_default();
-    // A chunk still in flight means the page reloaded under it: start it over.
+    // A chunk still in flight means the page reloaded under it: start it over
+    // and resend visualizer pack sources on the fresh page context.
     if let Some(k) = worker.chunk.take() {
+        worker.packs_sent = false;
+        worker.last_activity = None;
         worker.tx = None;
         if let Some(mut child) = worker.child.take() {
             let _ = child.kill();
@@ -1421,8 +1684,10 @@ async fn render_next(
         .iter()
         .position(|c| c.state == ChunkState::Pending)
     else {
+        worker.last_activity = None;
         return Ok(None);
     };
+    let packs = take_worker_packs(worker, &render.packs);
     let chunk = &mut schedule.chunks[k];
     chunk.state = ChunkState::Running;
     let (crf, cap) = schedule
@@ -1480,6 +1745,7 @@ async fn render_next(
     worker.writer = Some(writer);
     worker.child = Some(child);
     worker.chunk = Some(k);
+    worker.last_activity = Some(Instant::now());
     let songs = render.songs.lock();
     let song = &songs[chunk.song];
     Ok(Some(Job {
@@ -1503,10 +1769,15 @@ async fn render_next(
 
 /// A song's mix, as WAV bytes.
 #[tauri::command]
-fn render_mix(index: usize, render: State<'_, Render>) -> Result<tauri::ipc::Response, String> {
+fn render_mix(
+    window: tauri::Window,
+    index: usize,
+    render: State<'_, Render>,
+) -> Result<tauri::ipc::Response, String> {
+    render.touch_worker(window.label());
     let songs = render.songs.lock();
     let song = songs.get(index).ok_or("no such song")?;
-    let path = song.dir.join(&song.performance.audio);
+    let path = validate_performance_audio_path(&song.dir, &song.performance.audio)?;
     let bytes = std::fs::read(&path).map_err(|e| format!("read {}: {e}", path.display()))?;
     Ok(tauri::ipc::Response::new(bytes))
 }
@@ -1600,10 +1871,14 @@ async fn render_frame(
     let bytes = bytes.clone();
     let label = window.label();
     let tx = {
-        let workers = render.workers.lock();
-        workers
-            .get(label)
-            .and_then(|w| w.tx.clone())
+        let mut workers = render.workers.lock();
+        let worker = workers
+            .get_mut(label)
+            .ok_or("no chunk is open for this window")?;
+        worker.last_activity = Some(Instant::now());
+        worker
+            .tx
+            .clone()
             .ok_or("no chunk is open for this window")?
     };
     let waited = match tx.try_send(bytes) {
@@ -1649,6 +1924,7 @@ async fn render_chunk_done(
         let mut workers = render.workers.lock();
         let worker = workers.get_mut(window.label()).ok_or("unknown window")?;
         worker.tx = None;
+        worker.last_activity = None;
         (
             worker.child.take(),
             worker.writer.take(),
@@ -1908,6 +2184,10 @@ fn render_hidden(window: tauri::Window, hidden: bool, render: State<'_, Render>)
     if render.unthrottled {
         return;
     }
+    if let Some(worker) = render.workers.lock().get_mut(window.label()) {
+        worker.hidden = hidden;
+        worker.last_activity = Some(Instant::now());
+    }
     let message = if hidden {
         format!(
             "{}: hidden; the render pauses until its preview windows are on screen",
@@ -1966,5 +2246,153 @@ mod tests {
         assert!((7_000..7_300).contains(&p30), "{p30}");
         assert!((6_000..6_800).contains(&p720), "{p720}");
         assert_eq!(Quality::Small.rate(320, 180, 24).1, Some(1_000));
+    }
+
+    #[test]
+    fn parse_and_validate_reject_odd_or_tiny_video_dimensions() {
+        let err = super::parse(&["show.toml".into(), "--size".into(), "1921x1080".into()])
+            .err()
+            .expect("odd width must fail");
+        assert_eq!(err, super::EVEN_DIMENSIONS_ERR);
+
+        let err_h = super::validate_video_dimensions(1920, 1079).unwrap_err();
+        assert_eq!(err_h, super::EVEN_DIMENSIONS_ERR);
+        assert!(super::validate_video_dimensions(0, 1080).is_err());
+        assert!(super::validate_video_dimensions(1920, 1080).is_ok());
+    }
+
+    #[test]
+    fn show_paths_are_confined_to_show_folder_or_library_with_expected_extensions() {
+        let tmp = tempfile::tempdir().unwrap();
+        let show_root = tmp.path().join("show_dir");
+        let lib_root = tmp.path().join("library");
+        let outside = tmp.path().join("outside");
+        std::fs::create_dir_all(&show_root).unwrap();
+        std::fs::create_dir_all(&lib_root).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+
+        let ok_song = show_root.join("track.strudel");
+        let lib_song = lib_root.join("set.js");
+        let bad_outside = outside.join("track.strudel");
+        let bad_ext = show_root.join("secret.toml");
+
+        assert!(super::validate_show_song_paths(&ok_song, None, &show_root, &lib_root).is_ok());
+        assert!(super::validate_show_song_paths(&lib_song, None, &show_root, &lib_root).is_ok());
+        assert!(
+            super::validate_show_song_paths(&bad_outside, None, &show_root, &lib_root).is_err()
+        );
+        assert!(super::validate_show_song_paths(&bad_ext, None, &show_root, &lib_root).is_err());
+
+        assert!(super::validate_performance_audio_path(&show_root, "mix.wav").is_ok());
+        assert!(super::validate_performance_audio_path(&show_root, "../escape.wav").is_err());
+        assert!(super::validate_performance_audio_path(&show_root, "notes.txt").is_err());
+    }
+
+    #[test]
+    fn packs_for_enforces_viz_trust_when_requested_and_allows_cli_dev_mode() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path().join("data");
+        let lib_dir = tmp.path().join("lib");
+        let pack_dir = tmp.path().join("dev-pack");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        std::fs::create_dir_all(&lib_dir).unwrap();
+        std::fs::create_dir_all(pack_dir.join("viz/beam/dist")).unwrap();
+        std::fs::create_dir_all(pack_dir.join("shows")).unwrap();
+        std::fs::write(
+            pack_dir.join("pack.json"),
+            r#"{"schema": 1, "id": "dev-pack", "name": "Dev Pack", "version": "0.1.0", "license": "MIT", "viz": ["viz/beam"], "shows": ["shows/demo.show.toml"]}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            pack_dir.join("viz/beam/pack.json"),
+            r#"{"id": "dev/beam", "modes": ["beam"]}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            pack_dir.join("viz/beam/dist/index.js"),
+            "export default {};",
+        )
+        .unwrap();
+        let show = pack_dir.join("shows/demo.show.toml");
+        std::fs::write(&show, "[show]\n").unwrap();
+
+        // Direct CLI (trusted_data_dir = None) loads local pack within 3 levels.
+        let cli_packs = super::packs_for(&show, &lib_dir, None).unwrap();
+        assert_eq!(cli_packs.len(), 1);
+
+        // GUI mode (--require-trusted-viz) rejects untrusted viz JS.
+        let err = super::packs_for(&show, &lib_dir, Some(&data_dir))
+            .err()
+            .expect("untrusted pack must be rejected in GUI mode");
+        assert!(err.contains("Samples → Packs"), "{err}");
+
+        // Once trusted, GUI mode succeeds too.
+        let manifest = crate::packs::parse_manifest(&pack_dir).unwrap();
+        crate::packs::record_viz_trust(Some(&data_dir), &pack_dir, &manifest).unwrap();
+        let gui_packs = super::packs_for(&show, &lib_dir, Some(&data_dir)).unwrap();
+        assert_eq!(gui_packs.len(), 1);
+    }
+
+    #[test]
+    fn watchdog_detects_stalled_workers_and_ignores_exporting_or_hidden_pause() {
+        use std::time::{Duration, Instant};
+        let t0 = Instant::now();
+        let timeout = Duration::from_secs(120);
+        let late = t0 + Duration::from_secs(125);
+
+        // Exporting audio in Rust suppresses Plan::Claimed timeout.
+        assert!(super::detect_watchdog_stall(Some(t0), true, &[], late, timeout).is_none());
+        // Stalled Plan::Claimed when not exporting triggers failure.
+        assert!(super::detect_watchdog_stall(Some(t0), false, &[], late, timeout).is_some());
+        // Paused hidden preview window does not false-fail; active hung worker fails.
+        assert!(
+            super::detect_watchdog_stall(None, false, &[(true, Some(t0))], late, timeout).is_none()
+        );
+        assert!(
+            super::detect_watchdog_stall(None, false, &[(false, Some(t0))], late, timeout)
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn sample_set_changes_invalidate_song_export_cache_key() {
+        let tmp = tempfile::tempdir().unwrap();
+        let m1 = tmp.path().join("cycletron.strudel.json");
+        let m2 = tmp.path().join("vcsl.strudel.json");
+        std::fs::write(&m1, r#"{"bd":["a.wav"]}"#).unwrap();
+        std::fs::write(&m2, r#"{"kalimba":{"c4":"k.wav"}}"#).unwrap();
+
+        let k1 = super::song_export_cache_key(
+            "s(\"bd\")",
+            1,
+            "cycletron",
+            &cycletron_render::SampleSetPaths::Cycletron {
+                manifest: m1.clone(),
+                packs: Vec::new(),
+            },
+        );
+        let k2 = super::song_export_cache_key(
+            "s(\"bd\")",
+            1,
+            "vcsl",
+            &cycletron_render::SampleSetPaths::Strudel {
+                manifests: vec![m2],
+            },
+        );
+        assert_ne!(k1, k2);
+    }
+
+    #[test]
+    fn worker_reload_resets_packs_sent() {
+        let mut w = super::Worker::default();
+        let packs = vec![super::PackSource {
+            id: "demo/beam".into(),
+            source: "export default {};".into(),
+        }];
+        assert_eq!(super::take_worker_packs(&mut w, &packs).len(), 1);
+        assert!(super::take_worker_packs(&mut w, &packs).is_empty());
+        // Simulate page reload resetting packs_sent.
+        w.packs_sent = false;
+        assert_eq!(super::take_worker_packs(&mut w, &packs).len(), 1);
     }
 }

@@ -18,7 +18,7 @@ use crate::types::*;
 use reqwest::header::{AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderValue};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use tokio::sync::mpsc;
 use tracing::{debug, warn};
 
@@ -242,13 +242,23 @@ struct FnDelta {
     arguments: Option<String>,
 }
 
+struct ToolSlot {
+    wire_index: usize,
+    appearance: usize,
+    buf: ToolBuf,
+}
+
 /// Accumulates OpenAI streaming deltas into the canonical response. Text is
-/// buffered into a single `Text` block; each tool call (keyed by its stream
-/// `index`) has its `id`/`name`/`arguments` assembled from partial deltas.
+/// buffered into a single `Text` block; each tool call has its
+/// `id`/`name`/`arguments` assembled from partial deltas, allocating a fresh
+/// slot when an OpenAI-compatible proxy emits distinct parallel tool-call IDs
+/// under the same `index`.
 #[derive(Default)]
 struct Accumulator {
     text: String,
-    tools: BTreeMap<usize, ToolBuf>,
+    tools: Vec<ToolSlot>,
+    active_slot_by_index: BTreeMap<usize, usize>,
+    slot_by_id: HashMap<String, usize>,
     finish_reason: Option<String>,
     /// `[DONE]` arrived. Some local servers send it without a finish_reason,
     /// so either one marks the response complete.
@@ -257,6 +267,66 @@ struct Accumulator {
 }
 
 impl Accumulator {
+    fn resolve_tool_slot(&mut self, tc: &ToolCallDelta) -> usize {
+        let incoming_id = tc.id.as_deref().filter(|s| !s.is_empty());
+        let incoming_name = tc
+            .function
+            .as_ref()
+            .and_then(|f| f.name.as_deref())
+            .filter(|s| !s.is_empty());
+
+        if let Some(id) = incoming_id {
+            if let Some(&existing) = self.slot_by_id.get(id) {
+                self.active_slot_by_index.insert(tc.index, existing);
+                return existing;
+            }
+            if let Some(&active) = self.active_slot_by_index.get(&tc.index)
+                && self.tools[active].buf.id.is_empty()
+                && (self.tools[active].buf.name.is_empty()
+                    || incoming_name.is_none()
+                    || self.tools[active].buf.name == incoming_name.unwrap_or(""))
+            {
+                self.tools[active].buf.id = id.to_string();
+                self.slot_by_id.insert(id.to_string(), active);
+                return active;
+            }
+            let slot_idx = self.tools.len();
+            self.tools.push(ToolSlot {
+                wire_index: tc.index,
+                appearance: slot_idx,
+                buf: ToolBuf {
+                    id: id.to_string(),
+                    ..Default::default()
+                },
+            });
+            self.active_slot_by_index.insert(tc.index, slot_idx);
+            self.slot_by_id.insert(id.to_string(), slot_idx);
+            return slot_idx;
+        }
+
+        if let Some(&active) = self.active_slot_by_index.get(&tc.index) {
+            let split_idless = self.tools[active].buf.id.is_empty()
+                && !self.tools[active].buf.name.is_empty()
+                && incoming_name.is_some_and(|new_name| {
+                    new_name != self.tools[active].buf.name
+                        || (!self.tools[active].buf.args.trim().is_empty()
+                            && serde_json::from_str::<Value>(&self.tools[active].buf.args).is_ok())
+                });
+            if !split_idless {
+                return active;
+            }
+        }
+
+        let slot_idx = self.tools.len();
+        self.tools.push(ToolSlot {
+            wire_index: tc.index,
+            appearance: slot_idx,
+            buf: ToolBuf::default(),
+        });
+        self.active_slot_by_index.insert(tc.index, slot_idx);
+        slot_idx
+    }
+
     fn process(&mut self, chunk: &ChatChunk, event_tx: &mpsc::UnboundedSender<AgentEvent>) {
         if let Some(err) = &chunk.error {
             warn!("OpenAI stream error chunk: {}", err.message);
@@ -278,12 +348,8 @@ impl Accumulator {
 
         if let Some(tool_calls) = &choice.delta.tool_calls {
             for tc in tool_calls {
-                let buf = self.tools.entry(tc.index).or_default();
-                if let Some(id) = &tc.id
-                    && !id.is_empty()
-                {
-                    buf.id = id.clone();
-                }
+                let slot_idx = self.resolve_tool_slot(tc);
+                let buf = &mut self.tools[slot_idx].buf;
                 if let Some(f) = &tc.function {
                     if let Some(name) = &f.name
                         && !name.is_empty()
@@ -320,7 +386,12 @@ impl StreamDecoder for Accumulator {
         if !self.text.is_empty() {
             content.push(ContentBlock::Text { text: self.text });
         }
-        content.extend(finish_tool_calls(self.tools.into_values(), event_tx));
+        let mut slots = self.tools;
+        slots.sort_by_key(|s| (s.wire_index, s.appearance));
+        content.extend(finish_tool_calls(
+            slots.into_iter().map(|s| s.buf),
+            event_tx,
+        ));
 
         let stop = if let Some(message) = self.error {
             StopReason::Error(message)
@@ -499,6 +570,121 @@ mod tests {
                 cut_tool: Some("call_b".to_string())
             }
         );
+        match &resp.content[1] {
+            ContentBlock::ToolUse { input, .. } => {
+                assert!(tool_input_parse_error(input).is_some());
+            }
+            other => panic!("expected tool_use, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn length_stop_after_complete_zero_arg_tool_has_no_cut_tool() {
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let mut acc = Accumulator::default();
+        acc.process(
+            &chunk(
+                r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_a","function":{"name":"list_sections","arguments":"{}"}}]}}]}"#,
+            ),
+            &tx,
+        );
+        acc.process(
+            &chunk(r#"{"choices":[{"delta":{},"finish_reason":"length"}]}"#),
+            &tx,
+        );
+        let resp = acc.finalize(&tx);
+        assert_eq!(resp.stop, StopReason::MaxTokens { cut_tool: None });
+    }
+
+    #[test]
+    fn parallel_tool_calls_colliding_on_index_zero_keep_separate_slots_and_order() {
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let mut acc = Accumulator::default();
+        // Proxy/Gemini pattern: both parallel tool calls omit `index` (or emit 0)
+        // while carrying distinct IDs across streamed argument deltas.
+        acc.process(
+            &chunk(
+                r#"{"choices":[{"delta":{"tool_calls":[{"id":"call_z","function":{"name":"upsert_track","arguments":"{\"id\":\"1\","}}]}}]}"#,
+            ),
+            &tx,
+        );
+        acc.process(
+            &chunk(
+                r#"{"choices":[{"delta":{"tool_calls":[{"function":{"arguments":"\"code\":\"s(\\\"bd\\\")\"}"}}]}}]}"#,
+            ),
+            &tx,
+        );
+        acc.process(
+            &chunk(
+                r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_a","function":{"name":"upsert_track","arguments":"{\"id\":\"2\","}}]}}]}"#,
+            ),
+            &tx,
+        );
+        acc.process(
+            &chunk(
+                r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\"code\":\"s(\\\"sd\\\")\"}"}}]}}]}"#,
+            ),
+            &tx,
+        );
+        acc.process(
+            &chunk(r#"{"choices":[{"delta":{},"finish_reason":"tool_calls"}]}"#),
+            &tx,
+        );
+
+        let resp = acc.finalize(&tx);
+        assert_eq!(resp.stop, StopReason::ToolUse);
+        assert_eq!(resp.content.len(), 2);
+        match &resp.content[0] {
+            ContentBlock::ToolUse { id, name, input } => {
+                assert_eq!(id, "call_z");
+                assert_eq!(name, "upsert_track");
+                assert_eq!(input["id"], "1");
+                assert_eq!(input["code"], "s(\"bd\")");
+            }
+            other => panic!("expected first tool_use, got {other:?}"),
+        }
+        match &resp.content[1] {
+            ContentBlock::ToolUse { id, name, input } => {
+                assert_eq!(id, "call_a");
+                assert_eq!(name, "upsert_track");
+                assert_eq!(input["id"], "2");
+                assert_eq!(input["code"], "s(\"sd\")");
+            }
+            other => panic!("expected second tool_use, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn idless_parallel_calls_get_distinct_synthetic_ids_and_malformed_json_is_kept() {
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let mut acc = Accumulator::default();
+        acc.process(
+            &chunk(
+                r#"{"choices":[{"delta":{"tool_calls":[{"function":{"name":"mute_track","arguments":"{\"id\":\"1\"}"}},{"function":{"name":"mute_track","arguments":"{\"id\":broken"}}]}}]}"#,
+            ),
+            &tx,
+        );
+        acc.process(
+            &chunk(r#"{"choices":[{"delta":{},"finish_reason":"tool_calls"}]}"#),
+            &tx,
+        );
+
+        let resp = acc.finalize(&tx);
+        assert_eq!(resp.content.len(), 2);
+        match &resp.content[0] {
+            ContentBlock::ToolUse { id, input, .. } => {
+                assert_eq!(id, "call_0_mute_track");
+                assert_eq!(input["id"], "1");
+            }
+            other => panic!("expected first tool_use, got {other:?}"),
+        }
+        match &resp.content[1] {
+            ContentBlock::ToolUse { id, input, .. } => {
+                assert_eq!(id, "call_1_mute_track");
+                assert!(tool_input_parse_error(input).is_some());
+            }
+            other => panic!("expected second tool_use, got {other:?}"),
+        }
     }
 
     #[test]

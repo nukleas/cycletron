@@ -8,7 +8,7 @@
 import {EXAMPLES, SECTION_LABELS, SECTION_ORDER, type Example} from './examples-data.js';
 import {escapeHtml} from './html.js';
 
-type LoadCodeFn = (code: string) => void;
+type LoadCodeFn = (code: string) => void | boolean | Promise<boolean>;
 
 export class ExamplesBrowser {
     private modal: HTMLDivElement | null = null;
@@ -82,8 +82,9 @@ export class ExamplesBrowser {
             const card = (e.target as Element).closest('.ex-card') as HTMLElement | null;
             if (card) {
                 const idx = parseInt(card.dataset.idx!, 10);
-                this.loadCode(EXAMPLES[idx].code);
-                this.hide();
+                void Promise.resolve(this.loadCode(EXAMPLES[idx].code)).then((loaded) => {
+                    if (loaded !== false) this.hide();
+                });
             }
         });
 

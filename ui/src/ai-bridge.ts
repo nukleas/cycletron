@@ -14,7 +14,7 @@ import {renderMarkdownToHtml, enhanceCodeBlocks} from './markdown.js';
 import {openExternal} from './external-link.js';
 import {aiConsent} from './ai-consent.js';
 import {emit, invoke, isTauri, listen} from './tauri.js';
-import {createToolRow, completeToolRow, failToolRow} from './ai-tool-row.js';
+import {createToolRow, completeToolRow, failToolRow, findMatchingToolRow} from './ai-tool-row.js';
 import type {AgentEvent, SendReply, UserSettings} from './types/tauri-commands.js';
 
 
@@ -200,12 +200,12 @@ async function wireAiChat() {
                 try { await app.ensureAudioInitialized(); } catch { /* ok */ }
             }
 
-            const editorCode = app?.editor?.getCode?.() ?? '';
+            const editorCode = app?.editor ? app.editor.getCode() : null;
             const startedAt = performance.now();
             addTask('ai-response');
             const reply: SendReply = await invoke('send_message', {
                 message: text,
-                editorCode: editorCode || null,
+                editorCode,
             });
             removeTask('ai-response');
             const response = reply.text || streamingText;
@@ -312,9 +312,7 @@ async function wireAiChat() {
                 break;
 
             case 'tool_result': {
-                const row = streamingTools?.querySelector<HTMLDetailsElement>(
-                    `.ai-tool[data-tool-id="${CSS.escape(data.id)}"]`,
-                );
+                const row = findMatchingToolRow(streamingTools, data.id);
                 if (row) completeToolRow(row, data.outcome, data.duration_ms);
                 break;
             }

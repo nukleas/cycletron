@@ -12,7 +12,7 @@
 import {infoDialog} from './dialog.js';
 import {openExternal} from './external-link.js';
 import {escapeHtml} from './html.js';
-import {renderDocToHtml} from './markdown.js';
+import {renderMarkdownToHtml} from './markdown.js';
 import {dismissibleModal} from './modal-utils.js';
 import {notify} from './notifications.js';
 import {ProgressToast} from './progress-toast.js';
@@ -37,7 +37,7 @@ function askToUpdate(version: string, notes: string | undefined, lead: string, c
     if (!root || !body || !confirm) return Promise.resolve(false);
     body.innerHTML =
         `<p class="help-lead">Cycletron ${escapeHtml(version)} is available. ${escapeHtml(lead)}</p>` +
-        (notes?.trim() ? renderDocToHtml(notes) : '');
+        (notes?.trim() ? renderMarkdownToHtml(notes) : '');
     body.scrollTop = 0;
     confirm.textContent = confirmLabel;
     return new Promise(resolve => {

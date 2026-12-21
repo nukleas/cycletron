@@ -38,11 +38,85 @@ mod video;
 mod xai_oauth;
 
 use state::AppState;
-use tauri::Manager;
+use tauri::{Emitter, Manager};
 use tauri::{WebviewUrl, WebviewWindowBuilder};
 use tracing_subscriber::EnvFilter;
 use tracing_subscriber::layer::SubscriberExt as _;
 use tracing_subscriber::util::SubscriberInitExt as _;
+
+/// Content Security Policy emitted on every HTTP response from the embedded
+/// production localhost server (`200 OK` and `404 Not Found`), kept in lockstep
+/// with `app.security.csp` in `tauri.conf.json`.
+#[cfg(any(not(debug_assertions), test))]
+pub(crate) const PRODUCTION_CSP: &str = "\
+default-src 'self' customprotocol: asset: http://asset.localhost http://ipc.localhost; \
+connect-src ipc: http://ipc.localhost http://127.0.0.1:* http://localhost:* ws://127.0.0.1:* ws://localhost:* https://felixroos.github.io https://raw.githubusercontent.com; \
+script-src 'self' blob: 'wasm-unsafe-eval' 'sha256-aNIK0Qlr8hiEnP7E3V4RKVjFaIFCPFAs7jEIe0QTjdQ='; \
+style-src 'self' 'unsafe-inline'; \
+img-src 'self' asset: http://asset.localhost data: blob:; \
+media-src 'self' asset: http://asset.localhost blob: data:; \
+font-src 'self' data:; \
+worker-src 'self' blob:; \
+child-src 'self' blob:; \
+object-src 'none'; \
+base-uri 'self'";
+
+/// Build an HTTP response with COOP/COEP/CORP and `Content-Security-Policy`
+/// headers attached unconditionally (both `200 OK` and `404 Not Found`).
+#[cfg(any(not(debug_assertions), test))]
+pub(crate) fn build_frontend_http_response(
+    asset: Option<(&str, Vec<u8>)>,
+) -> hyper::Response<http_body_util::Full<hyper::body::Bytes>> {
+    use http_body_util::Full;
+    use hyper::body::Bytes;
+    use hyper::{Response, StatusCode};
+
+    match asset {
+        Some((mime, data)) => Response::builder()
+            .status(StatusCode::OK)
+            .header("Content-Type", mime)
+            .header("Content-Security-Policy", PRODUCTION_CSP)
+            .header("Cross-Origin-Opener-Policy", "same-origin")
+            .header("Cross-Origin-Embedder-Policy", "require-corp")
+            .header("Cross-Origin-Resource-Policy", "same-origin")
+            .body(Full::from(Bytes::from(data)))
+            .unwrap(),
+        None => Response::builder()
+            .status(StatusCode::NOT_FOUND)
+            .header("Content-Security-Policy", PRODUCTION_CSP)
+            .header("Cross-Origin-Opener-Policy", "same-origin")
+            .header("Cross-Origin-Embedder-Policy", "require-corp")
+            .header("Cross-Origin-Resource-Policy", "same-origin")
+            .body(Full::from(Bytes::from_static(b"Not Found")))
+            .unwrap(),
+    }
+}
+
+/// Lock top-level WebView navigation strictly to the exact bound origin
+/// (`scheme`, `host_str`, and `port_or_known_default`), allowing internal
+/// `blob:` URLs from that origin while denying other localhost ports and
+/// external origins.
+pub(crate) fn is_allowed_navigation(nav_url: &tauri::Url, expected: &tauri::Url) -> bool {
+    let matches_expected = |u: &tauri::Url| {
+        u.scheme() == expected.scheme()
+            && u.host_str() == expected.host_str()
+            && u.port_or_known_default() == expected.port_or_known_default()
+    };
+    if nav_url.scheme() == "blob" {
+        return match tauri::Url::parse(nav_url.path()) {
+            Ok(inner) => matches_expected(&inner),
+            Err(_) => true,
+        };
+    }
+    matches_expected(nav_url)
+}
+
+fn cleanup_before_exit(app: &tauri::AppHandle) {
+    app.state::<recording::RecordingState>().commit_all();
+    app.state::<video::VideoState>().cancel();
+    playback::remove_state_file(app);
+    let _ = link::link_enable(false, 120.0);
+}
 
 // Production-only: embed `ui/dist` and serve it over localhost with COOP/COEP
 // so WebKit grants SharedArrayBuffer. Dev builds talk to Vite instead, so we
@@ -53,7 +127,7 @@ pub(crate) mod production_frontend {
     use hyper::body::Bytes;
     use hyper::server::conn::http1;
     use hyper::service::service_fn;
-    use hyper::{Request, Response, StatusCode};
+    use hyper::{Request, Response};
     use hyper_util::rt::TokioIo;
     use rust_embed::Embed;
     use tauri::async_runtime;
@@ -66,7 +140,7 @@ pub(crate) mod production_frontend {
     struct FrontendAssets;
 
     /// Minimal HTTP server on a random localhost port that always sets the
-    /// headers required for SharedArrayBuffer.
+    /// headers required for SharedArrayBuffer and Content Security Policy.
     pub async fn start_local_frontend_server() -> u16 {
         let listener = TcpListener::bind("127.0.0.1:0")
             .await
@@ -112,27 +186,11 @@ pub(crate) mod production_frontend {
             path
         };
 
-        let file = FrontendAssets::get(file_path);
-
-        let response = if let Some(content) = file {
+        let response = if let Some(content) = FrontendAssets::get(file_path) {
             let mime = mime_guess::from_path(file_path).first_or_octet_stream();
-
-            Response::builder()
-                .status(StatusCode::OK)
-                .header("Content-Type", mime.as_ref())
-                .header("Cross-Origin-Opener-Policy", "same-origin")
-                .header("Cross-Origin-Embedder-Policy", "require-corp")
-                .header("Cross-Origin-Resource-Policy", "same-origin")
-                .body(Full::from(Bytes::from(content.data.into_owned())))
-                .unwrap()
+            crate::build_frontend_http_response(Some((mime.as_ref(), content.data.into_owned())))
         } else {
-            Response::builder()
-                .status(StatusCode::NOT_FOUND)
-                .header("Cross-Origin-Opener-Policy", "same-origin")
-                .header("Cross-Origin-Embedder-Policy", "require-corp")
-                .header("Cross-Origin-Resource-Policy", "same-origin")
-                .body(Full::from(Bytes::from_static(b"Not Found")))
-                .unwrap()
+            crate::build_frontend_http_response(None)
         };
 
         Ok(response)
@@ -169,9 +227,24 @@ pub fn run() {
         // Single-instance must be registered before any other plugin so a
         // second launch (e.g. opening a file from Finder) is short-circuited
         // and its argv forwarded to the existing window.
-        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
-            crate::commands::handle_second_instance(app, args);
+        .plugin(tauri_plugin_single_instance::init(|app, args, cwd| {
+            crate::commands::handle_second_instance(app, args, &cwd);
         }))
+        .on_window_event(|window, event| {
+            if window.label() == "main"
+                && let tauri::WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) =
+                    event
+            {
+                let state = window.state::<AppState>();
+                for path in paths {
+                    if path.is_dir() {
+                        state.authorize_dir(path);
+                    } else {
+                        state.authorize_read(path);
+                    }
+                }
+            }
+        })
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .plugin(tauri_plugin_dialog::init())
@@ -184,7 +257,14 @@ pub fn run() {
         .manage(midi_input::MidiInputState::new())
         .manage(recording::RecordingState::new())
         .manage(video::VideoState::new())
-        .setup(|app| {
+        .setup(move |app| {
+            let startup_cwd = std::env::current_dir().ok();
+            let startup_args = commands::parse_instance_args(&args, startup_cwd.as_deref());
+            if startup_args.transport_only {
+                eprintln!("Cycletron is not running.");
+                std::process::exit(0);
+            }
+
             // Resolve the app data dir (e.g. ~/Library/Application Support/com.nukleas.cycletron)
             // and hand it to AppState so recents + session snapshots can persist.
             let data_dir = app
@@ -198,6 +278,21 @@ pub fn run() {
             let state = app.state::<AppState>();
             if let Err(e) = state.initialize(data_dir) {
                 tracing::error!("initialization failed: {e}");
+            }
+
+            let mut launch_paths = Vec::new();
+            for pb in &startup_args.files {
+                if pb.is_dir() {
+                    state.authorize_dir(pb);
+                } else {
+                    state.authorize_read(pb);
+                    if commands::is_launchable_file(pb) {
+                        launch_paths.push(pb.to_string_lossy().into_owned());
+                    }
+                }
+            }
+            if !launch_paths.is_empty() {
+                state.enqueue_or_ready_launch_files(&launch_paths);
             }
 
             // Seed the strudel sample-set bank names for the agent's sound
@@ -233,11 +328,12 @@ pub fn run() {
             #[cfg(target_os = "linux")]
             mpris::init(app.handle().clone());
 
-            // SIGTERM/SIGINT skip Tauri's Exit event. Unlink the state file
-            // anyway, or a widget keeps reporting a session that is gone.
+            // SIGTERM/SIGINT skip Tauri's Exit event. Commit open recordings,
+            // stop active renders, leave Link, and unlink the state file first.
             #[cfg(unix)]
             {
-                tauri::async_runtime::spawn(async {
+                let signal_handle = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
                     let term =
                         tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate());
                     let int =
@@ -249,7 +345,7 @@ pub fn run() {
                         _ = term.recv() => {}
                         _ = int.recv() => {}
                     }
-                    crate::playback::remove_runtime_state_file();
+                    cleanup_before_exit(&signal_handle);
                     std::process::exit(0);
                 });
             }
@@ -275,38 +371,39 @@ pub fn run() {
             #[cfg(debug_assertions)]
             let main_window = {
                 // Dev: use Vite dev server (headers already set in vite.config.ts)
-                WebviewWindowBuilder::new(
-                    app,
-                    "main",
-                    WebviewUrl::External(
-                        app.config()
-                            .build
-                            .dev_url
-                            .clone()
-                            .expect("devUrl must be set for debug builds")
-                            .to_string()
-                            .parse()
-                            .unwrap(),
-                    ),
-                )
-                .title("Cycletron")
-                .inner_size(1400.0, 900.0)
-                .min_inner_size(900.0, 600.0)
-                .resizable(true)
-                .build()?
+                let dev_url: tauri::Url = app
+                    .config()
+                    .build
+                    .dev_url
+                    .clone()
+                    .expect("devUrl must be set for debug builds")
+                    .to_string()
+                    .parse()
+                    .unwrap();
+                let expected_url = dev_url.clone();
+                WebviewWindowBuilder::new(app, "main", WebviewUrl::External(dev_url))
+                    .on_navigation(move |nav_url| is_allowed_navigation(nav_url, &expected_url))
+                    .title("Cycletron")
+                    .inner_size(1400.0, 900.0)
+                    .min_inner_size(900.0, 600.0)
+                    .resizable(true)
+                    .build()?
             };
             #[cfg(not(debug_assertions))]
             let main_window = {
-                // Production: localhost HTTP server with COOP/COEP + CORP headers.
+                // Production: localhost HTTP server with COOP/COEP + CORP + CSP headers.
                 // block_on because setup() is synchronous.
                 let port = tauri::async_runtime::block_on(
                     production_frontend::start_local_frontend_server(),
                 );
-                let url = format!("http://127.0.0.1:{}/index.html", port);
+                let url: tauri::Url = format!("http://127.0.0.1:{port}/index.html")
+                    .parse()
+                    .unwrap();
 
                 tracing::info!("Production frontend served at {}", url);
-
-                WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url.parse().unwrap()))
+                let expected_url = url.clone();
+                WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url))
+                    .on_navigation(move |nav_url| is_allowed_navigation(nav_url, &expected_url))
                     .title("Cycletron")
                     .inner_size(1400.0, 900.0)
                     .min_inner_size(900.0, 600.0)
@@ -330,6 +427,9 @@ pub fn run() {
             commands::detect_pattern_length,
             commands::reload_corpus,
             commands::clear_session,
+            commands::pick_open_path,
+            commands::pick_save_path,
+            commands::take_launch_files,
             commands::open_file,
             commands::read_song,
             commands::read_text,
@@ -421,20 +521,32 @@ pub fn run() {
         ])
         .build(context)
         .expect("error while running tauri application")
-        .run(|app, event| {
-            if matches!(
-                event,
-                tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit
-            ) {
-                // Commit any in-flight take before we go, so quitting mid-recording
-                // still leaves a playable file rather than an orphaned .part.
-                app.state::<recording::RecordingState>().commit_all();
-                // A render running on its own would outlive the app.
-                app.state::<video::VideoState>().cancel();
-                // Take the state file with us, so anything watching it doesn't
-                // keep reporting a session that has ended.
-                playback::remove_state_file(app);
+        .run(|app, event| match event {
+            tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit => {
+                cleanup_before_exit(app);
             }
+            #[cfg(target_os = "macos")]
+            tauri::RunEvent::Opened { urls } => {
+                let state = app.state::<AppState>();
+                let mut opened = Vec::new();
+                for url in urls {
+                    if let Ok(pb) = url.to_file_path()
+                        && pb.exists()
+                    {
+                        if pb.is_dir() {
+                            state.authorize_dir(&pb);
+                        } else {
+                            state.authorize_read(&pb);
+                        }
+                        opened.push(pb.to_string_lossy().into_owned());
+                    }
+                }
+                if !opened.is_empty() && state.enqueue_or_ready_launch_files(&opened) {
+                    commands::raise_main_window(app);
+                    let _ = app.emit("open-files", opened);
+                }
+            }
+            _ => {}
         });
 }
 
@@ -523,5 +635,82 @@ mod command_permission_tests {
             build_cmds, autogen_files,
             "build.rs COMMANDS vs permissions/autogenerated/*.toml drifted"
         );
+    }
+
+    #[test]
+    fn production_csp_matches_tauri_conf_and_attaches_to_200_and_404() {
+        let conf: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        let csp_obj = conf["app"]["security"]["csp"].as_object().unwrap();
+
+        let parsed_directives: std::collections::BTreeMap<String, String> = crate::PRODUCTION_CSP
+            .split(';')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|d| {
+                let (k, v) = d.split_once(' ').unwrap();
+                (k.to_string(), v.to_string())
+            })
+            .collect();
+        let conf_directives: std::collections::BTreeMap<String, String> = csp_obj
+            .iter()
+            .map(|(k, v)| (k.clone(), v.as_str().unwrap().to_string()))
+            .collect();
+        assert_eq!(parsed_directives, conf_directives);
+        assert!(!crate::PRODUCTION_CSP.contains("'unsafe-eval'"));
+        assert!(
+            crate::PRODUCTION_CSP.contains("'sha256-aNIK0Qlr8hiEnP7E3V4RKVjFaIFCPFAs7jEIe0QTjdQ='")
+        );
+
+        let ok = crate::build_frontend_http_response(Some(("text/html", b"<html/>".to_vec())));
+        assert_eq!(ok.status(), hyper::StatusCode::OK);
+        assert_eq!(
+            ok.headers()
+                .get("Content-Security-Policy")
+                .and_then(|v| v.to_str().ok()),
+            Some(crate::PRODUCTION_CSP)
+        );
+
+        let not_found = crate::build_frontend_http_response(None);
+        assert_eq!(not_found.status(), hyper::StatusCode::NOT_FOUND);
+        assert_eq!(
+            not_found
+                .headers()
+                .get("Content-Security-Policy")
+                .and_then(|v| v.to_str().ok()),
+            Some(crate::PRODUCTION_CSP)
+        );
+    }
+
+    #[test]
+    fn navigation_guard_locks_to_exact_bound_origin() {
+        let bound: tauri::Url = "http://127.0.0.1:49210/index.html".parse().unwrap();
+        assert!(crate::is_allowed_navigation(
+            &"http://127.0.0.1:49210/index.html#code=abc"
+                .parse()
+                .unwrap(),
+            &bound
+        ));
+        assert!(crate::is_allowed_navigation(
+            &"blob:http://127.0.0.1:49210/1111-2222".parse().unwrap(),
+            &bound
+        ));
+        // Different port, different loopback hostname, or external origin must be blocked.
+        assert!(!crate::is_allowed_navigation(
+            &"http://127.0.0.1:5173/".parse().unwrap(),
+            &bound
+        ));
+        assert!(!crate::is_allowed_navigation(
+            &"http://localhost:49210/".parse().unwrap(),
+            &bound
+        ));
+        assert!(!crate::is_allowed_navigation(
+            &"https://example.com/".parse().unwrap(),
+            &bound
+        ));
+        assert!(!crate::is_allowed_navigation(
+            &"blob:https://evil.example/1111".parse().unwrap(),
+            &bound
+        ));
     }
 }

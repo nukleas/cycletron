@@ -198,3 +198,90 @@ test('pausing between install and downbeat commits to the next song', () => {
     assert.equal(scheduler.cycle, 0);
     assert.equal(scheduler.songPending, false);
 });
+
+test('WASM WorkletProcessor integration: seekTo and quantized boundary rewind preserve ringing voices and do not wipe target downbeat events', async () => {
+    const {readFileSync} = await import('node:fs');
+    const {
+        initSync,
+        MainThreadProcessor,
+        WorkletProcessor,
+        parsePattern,
+    } = await import('../pkg/strudel_audio_wasm.js');
+
+    // Shared memory matching StrudelAudioManager (main heap spans 12..48 MB = 768 pages).
+    const wasmBytes = readFileSync(new URL('../pkg/strudel_audio_wasm_bg.wasm', import.meta.url));
+    const sharedMemory = new WebAssembly.Memory({initial: 65, maximum: 16384, shared: true});
+    initSync({module: wasmBytes, memory: sharedMemory});
+
+    const mainProc = new MainThreadProcessor();
+    const workletProc = new WorkletProcessor(48_000, 42);
+    const argsView = new Float64Array(sharedMemory.buffer, workletProc.getArgsPtr(), 4);
+
+    const wasmClock = {currentTime: 0, sampleRate: 48_000};
+    const renderQuantum = () => {
+        argsView[0] = wasmClock.currentTime;
+        workletProc.renderBlock();
+        wasmClock.currentTime += 128 / 48_000;
+    };
+
+    const wasmScheduler = new PatternScheduler(mainProc, wasmClock);
+    wasmScheduler.audioManager = {
+        flushAllocLog() {},
+        sendFlushPending() { mainProc.flushPending(); },
+        sendHush() { mainProc.hush(); },
+        sendPanic() { mainProc.panic(); },
+    };
+
+    try {
+        // 4 notes per cycle: c4 at 0.0, e4 at 0.25, g4 at 0.5, b4 at 0.75.
+        wasmScheduler.setBpm(120); // 0.5 cps (2s per cycle), lookahead = 0.15 cycles (300 ms)
+        wasmScheduler.lookahead = 0.6; // wide lookahead so multiple future events sit in pendingEvents()
+        wasmScheduler.setPattern(parsePattern('note("c4 e4 g4 b4").s("sine").release(0.5)'));
+        wasmScheduler.start();
+
+        // Render first quantum at t = 0: c4 triggers (1 active voice), e4 & g4 remain queued in pendingEvents().
+        renderQuantum();
+        assert.ok(workletProc.activeVoices() >= 1, 'downbeat c4 should be ringing');
+        assert.equal(workletProc.pendingEvents(), 2, 'e4 and g4 should be queued ahead');
+
+        // Seek to cycle 2 while c4 is ringing: must NOT synchronously pack into CHANNEL.event_input
+        // before renderBlock() consumes flush_pending, AND must preserve the ringing voice!
+        wasmScheduler.seekTo(2);
+        renderQuantum(); // consumes flush_pending, clearing stale e4/g4 while c4 keeps ringing
+        assert.ok(workletProc.activeVoices() >= 1, 'ringing voice preserved across seekTo (flushPending)');
+        assert.equal(workletProc.pendingEvents(), 0, 'stale pre-seek events flushed');
+
+        // Advance one more quantum so audio clock moves past the flush barrier, then tick scheduler.
+        renderQuantum();
+        wasmScheduler.scheduleTick();
+        renderQuantum();
+
+        // Target cycle 2 downbeat + lookahead events (e4, g4) were NOT wiped!
+        assert.equal(workletProc.pendingEvents(), 2, 'post-seek lookahead events survived without being wiped');
+        assert.ok(workletProc.activeVoices() >= 1, 'target downbeat voice triggered');
+
+        // Quantized boundary rewind when scheduledTo has already passed the next 1-cycle boundary:
+        wasmScheduler.launchQuantum = 1;
+        // At cycle ~2.004 with lookahead 0.6, advance near cycle 2.8 so scheduledTo (3.4) > boundary (3.0).
+        wasmClock.currentTime = (2.8 - 2.0) / 0.5;
+        wasmScheduler.scheduleTick();
+        renderQuantum();
+        assert.ok(wasmScheduler.scheduledTo > 3, 'lookahead already queued past cycle 3');
+
+        const armed = wasmScheduler.setPatternQuantized(
+            parsePattern('note("c5*4").s("triangle")'),
+            120,
+        );
+        assert.equal(armed, true);
+        // First quantum consumes flush_pending; second passes barrier; scheduleTick refills [2.8, 3.0) + [3.0, 3.4).
+        renderQuantum();
+        renderQuantum();
+        wasmScheduler.scheduleTick();
+        renderQuantum();
+        assert.ok(workletProc.pendingEvents() >= 2, 'quantized swap boundary events were not wiped by flush race');
+    } finally {
+        wasmScheduler.stop();
+        workletProc.free();
+        mainProc.free();
+    }
+});

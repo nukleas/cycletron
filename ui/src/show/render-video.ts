@@ -188,7 +188,8 @@ function askOptions(path: string, show: Show): Promise<RenderOptions | null> {
     for (const [width, height] of [[1920, 1080], [1280, 720]]) {
         if (width !== own.width || height !== own.height) sizes.push({value: `${width}x${height}`, width, height, label: `${width}×${height}`});
     }
-    let out = show.out;
+    let authorizedOut: string | null = null;
+    const suggestedOut = show.out;
     return new Promise((resolve) => {
         const overlay = document.createElement('div');
         overlay.className = 'picker-overlay';
@@ -228,17 +229,33 @@ function askOptions(path: string, show: Show): Promise<RenderOptions | null> {
             const s = sizes[Number(size.value)];
             const mb = megabytesPerMinute(quality.value as RenderQuality, s.width, s.height, fps);
             meta.textContent = `About ${Math.round(mb / 5) * 5 || 1} MB per minute of video.`;
-            outButton.textContent = out ? basename(out) : 'Choose…';
-            outButton.title = out ?? '';
+            const previewPath = authorizedOut ?? suggestedOut;
+            outButton.textContent = authorizedOut
+                ? basename(authorizedOut)
+                : previewPath
+                    ? `${basename(previewPath)} (choose…)`
+                    : 'Choose…';
+            outButton.title = previewPath ?? '';
         };
         const pick = async (): Promise<boolean> => {
+            const rawDefault = authorizedOut ?? suggestedOut ?? `${basename(path).replace(/\.show\.toml$|\.toml$/, '')}.mp4`;
+            const defaultPath = /\.mp4$/i.test(rawDefault) ? rawDefault : `${rawDefault}.mp4`;
             const picked = await saveFileDialog({
-                defaultPath: out ?? `${basename(path).replace(/\.show\.toml$|\.toml$/, '')}.mp4`,
+                defaultPath,
                 filters: [{name: 'Video', extensions: ['mp4']}],
             });
-            if (picked) out = picked;
+            if (!picked) {
+                update();
+                return false;
+            }
+            if (!/\.mp4$/i.test(picked)) {
+                await errorDialog('Choose a file ending in .mp4 for video output.');
+                update();
+                return false;
+            }
+            authorizedOut = picked;
             update();
-            return picked !== null;
+            return true;
         };
         const close = (value: RenderOptions | null) => {
             document.removeEventListener('keydown', onKey, true);
@@ -246,8 +263,11 @@ function askOptions(path: string, show: Show): Promise<RenderOptions | null> {
             resolve(value);
         };
         const confirm = async () => {
-            if (!out && !(await pick())) return;
-            close({out: out!, quality: quality.value as RenderQuality, size: sizes[Number(size.value)].value || null});
+            // Always confirm the output path through the native Save dialog so
+            // `show.out` from an untrusted `.show.toml` cannot silently overwrite
+            // arbitrary files and is authorized in AppState before ffmpeg runs.
+            if (!authorizedOut && !(await pick())) return;
+            close({out: authorizedOut!, quality: quality.value as RenderQuality, size: sizes[Number(size.value)].value || null});
         };
         const onKey = (e: KeyboardEvent) => {
             if (e.key === 'Escape') {

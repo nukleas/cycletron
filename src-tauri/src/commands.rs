@@ -9,9 +9,37 @@ use cycletron_analysis as strudel;
 use cycletron_midi as midi;
 use midi_to_strudel::{InstrumentMode, SectionNamingStrategy, drums::DrumBank};
 use serde::Deserialize;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::{Emitter, Manager, State};
+
+/// Synchronize `editor_code` from the frontend into `Session` prior to an AI
+/// turn: record the user's pre-turn text (including `""`) on the undo history,
+/// clear `current_pattern` when the editor was emptied so no stale buffer is
+/// injected into the system prompt, and invalidate `last_review` whenever the
+/// buffer changed.
+pub(crate) fn sync_editor_code_before_turn(state: &AppState, editor_code: Option<&str>) {
+    let Some(code) = editor_code else {
+        return;
+    };
+    let should_forget = {
+        let mut session = state.session.lock();
+        let prev = session.current_pattern.clone();
+        session.record_baseline(code);
+        if code.trim().is_empty() {
+            session.current_pattern = None;
+            true
+        } else if prev.as_deref() != Some(code) {
+            session.current_pattern = Some(code.to_string());
+            true
+        } else {
+            false
+        }
+    };
+    if should_forget {
+        state.forget_review();
+    }
+}
 
 /// Send a user message to the AI composer.
 /// `editor_code` is the current content of the WASM REPL editor, passed
@@ -29,18 +57,8 @@ pub async fn send_message(
     let _running = RunGuard(&state.agent_running);
     state.reset_agent_cancel();
 
-    {
-        let mut session = state.session.lock();
-        if let Some(code) = &editor_code {
-            // The user edited since the agent last saw the document, so a
-            // buffer it reviewed back then is not what "play it" means now.
-            if session.current_pattern.as_deref() != Some(code.as_str()) {
-                state.forget_review();
-            }
-            session.current_pattern = Some(code.clone());
-        }
-        session.add_user_message(message.clone());
-    }
+    sync_editor_code_before_turn(&state, editor_code.as_deref());
+    state.session.lock().add_user_message(message.clone());
 
     // Refresh subscription OAuth before building the client so the bearer is not
     // stale. `crate::oauth` owns which providers this applies to.
@@ -192,6 +210,205 @@ pub fn clear_session(state: State<'_, AppState>) -> Result<(), String> {
 }
 
 // ---------------------------------------------------------------------------
+// Native OS path dialogs & launch files
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct DialogFilterSpec {
+    pub name: String,
+    pub extensions: Vec<String>,
+}
+
+fn has_song_extension(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("strudel") || e.eq_ignore_ascii_case("js"))
+}
+
+pub(crate) fn is_launchable_file(path: &Path) -> bool {
+    if !path.is_file() {
+        return false;
+    }
+    let is_show = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.to_ascii_lowercase().ends_with(".show.toml"));
+    if is_show || has_song_extension(path) {
+        return true;
+    }
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("mid") || e.eq_ignore_ascii_case("midi"))
+}
+
+fn check_song_read_allowed(state: &AppState, pb: &Path) -> Result<(), String> {
+    if library::within(&state.library_root(), pb) {
+        return Ok(());
+    }
+    if !has_song_extension(pb) {
+        return Err(format!(
+            "{}: expected a .strudel or .js song file",
+            pb.display()
+        ));
+    }
+    if !state.is_song_read_authorized(pb) {
+        return Err(format!(
+            "{} is outside the library — open it with File → Open first",
+            pb.display()
+        ));
+    }
+    Ok(())
+}
+
+fn check_write_allowed(state: &AppState, pb: &Path) -> Result<(), String> {
+    if library::within(&state.library_root(), pb) || state.is_write_authorized(pb) {
+        Ok(())
+    } else {
+        Err(format!(
+            "{} is outside the library — choose a destination in the Save dialog first",
+            pb.display()
+        ))
+    }
+}
+
+#[tauri::command]
+pub async fn pick_open_path(
+    directory: Option<bool>,
+    title: Option<String>,
+    default_path: Option<String>,
+    filters: Option<Vec<DialogFilterSpec>>,
+    app_handle: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> Result<Option<String>, String> {
+    use tauri_plugin_dialog::DialogExt as _;
+
+    let want_dir = directory.unwrap_or(false);
+    let mut builder = app_handle.dialog().file();
+    if let Some(window) = app_handle.get_webview_window("main") {
+        builder = builder.set_parent(&window);
+    }
+    let dialog_title = title
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .unwrap_or("Cycletron");
+    builder = builder.set_title(dialog_title);
+
+    if let Some(def) = default_path.as_deref().filter(|s| !s.is_empty()) {
+        let def_pb = PathBuf::from(def);
+        if def_pb.is_dir() {
+            builder = builder.set_directory(&def_pb);
+        } else {
+            if let Some(parent) = def_pb
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty() && p.is_dir())
+            {
+                builder = builder.set_directory(parent);
+            }
+            if !want_dir && let Some(name) = def_pb.file_name().and_then(|n| n.to_str()) {
+                builder = builder.set_file_name(name);
+            }
+        }
+    }
+
+    if !want_dir && let Some(specs) = filters {
+        for spec in specs {
+            let exts: Vec<&str> = spec.extensions.iter().map(String::as_str).collect();
+            if !exts.is_empty() {
+                builder = builder.add_filter(&spec.name, &exts);
+            }
+        }
+    }
+
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    if want_dir {
+        builder.pick_folder(move |picked| {
+            let _ = tx.send(picked);
+        });
+    } else {
+        builder.pick_file(move |picked| {
+            let _ = tx.send(picked);
+        });
+    }
+
+    let picked = rx.await.map_err(|e| e.to_string())?;
+    let Some(file_path) = picked else {
+        return Ok(None);
+    };
+    let pb = file_path.into_path().map_err(|e| e.to_string())?;
+    if want_dir {
+        state.authorize_dir(&pb);
+    } else {
+        state.authorize_read(&pb);
+    }
+    Ok(Some(pb.to_string_lossy().into_owned()))
+}
+
+#[tauri::command]
+pub async fn pick_save_path(
+    title: Option<String>,
+    default_path: Option<String>,
+    filters: Option<Vec<DialogFilterSpec>>,
+    app_handle: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> Result<Option<String>, String> {
+    use tauri_plugin_dialog::DialogExt as _;
+
+    let mut builder = app_handle.dialog().file();
+    if let Some(window) = app_handle.get_webview_window("main") {
+        builder = builder.set_parent(&window);
+    }
+    let dialog_title = title
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .unwrap_or("Cycletron");
+    builder = builder.set_title(dialog_title);
+
+    if let Some(def) = default_path.as_deref().filter(|s| !s.is_empty()) {
+        let def_pb = PathBuf::from(def);
+        if def_pb.is_dir() {
+            builder = builder.set_directory(&def_pb);
+        } else {
+            if let Some(parent) = def_pb
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty() && p.is_dir())
+            {
+                builder = builder.set_directory(parent);
+            }
+            if let Some(name) = def_pb.file_name().and_then(|n| n.to_str()) {
+                builder = builder.set_file_name(name);
+            }
+        }
+    }
+
+    if let Some(specs) = filters {
+        for spec in specs {
+            let exts: Vec<&str> = spec.extensions.iter().map(String::as_str).collect();
+            if !exts.is_empty() {
+                builder = builder.add_filter(&spec.name, &exts);
+            }
+        }
+    }
+
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    builder.save_file(move |picked| {
+        let _ = tx.send(picked);
+    });
+
+    let picked = rx.await.map_err(|e| e.to_string())?;
+    let Some(file_path) = picked else {
+        return Ok(None);
+    };
+    let pb = file_path.into_path().map_err(|e| e.to_string())?;
+    state.authorize_write(&pb);
+    Ok(Some(pb.to_string_lossy().into_owned()))
+}
+
+#[tauri::command]
+pub fn take_launch_files(state: State<'_, AppState>) -> Vec<String> {
+    state.take_pending_launch_files()
+}
+
+// ---------------------------------------------------------------------------
 // File lifecycle
 // ---------------------------------------------------------------------------
 
@@ -203,6 +420,7 @@ pub fn open_file(
     app_handle: tauri::AppHandle,
 ) -> Result<FileDoc, String> {
     let pb = PathBuf::from(&path);
+    check_song_read_allowed(&state, &pb)?;
     let doc = files::read_file(&pb).map_err(|e| format!("read {}: {e}", pb.display()))?;
 
     {
@@ -225,15 +443,24 @@ pub fn open_file(
 /// Read a song without opening it: a setlist loads the next song ahead of
 /// playing it, while the session's file is still the one on screen.
 #[tauri::command]
-pub fn read_song(path: String) -> Result<FileDoc, String> {
-    files::read_file(&PathBuf::from(&path)).map_err(|e| format!("read {path}: {e}"))
+pub fn read_song(path: String, state: State<'_, AppState>) -> Result<FileDoc, String> {
+    let pb = PathBuf::from(&path);
+    check_song_read_allowed(&state, &pb)?;
+    files::read_file(&pb).map_err(|e| format!("read {path}: {e}"))
 }
 
 /// Read a show file as is.
 #[tauri::command]
-pub fn read_text(path: String) -> Result<String, String> {
+pub fn read_text(path: String, state: State<'_, AppState>) -> Result<String, String> {
     show_file(&path)?;
-    std::fs::read_to_string(&path).map_err(|e| format!("read {path}: {e}"))
+    let pb = PathBuf::from(&path);
+    if !library::within(&state.library_root(), &pb) && !state.is_read_authorized(&pb) {
+        return Err(format!(
+            "{} is outside the library — open it with File → Open first",
+            pb.display()
+        ));
+    }
+    std::fs::read_to_string(&pb).map_err(|e| format!("read {path}: {e}"))
 }
 
 /// A built visualizer pack found in the library, ready to load.
@@ -251,9 +478,17 @@ pub struct VizPackSource {
 pub fn list_viz_packs(state: State<'_, AppState>) -> Result<Vec<VizPackSource>, String> {
     let root = crate::packs::packs_root(&state.library_root());
     let enabled = crate::packs::read_enabled(&root).enabled;
+    let app_data = state.app_data_dir();
     let mut out = Vec::new();
     for (dir, m) in crate::packs::scan_installed(&root) {
         if !enabled.iter().any(|e| e == &m.id) {
+            continue;
+        }
+        if !crate::packs::is_viz_trusted(app_data.as_deref(), &dir, &m) {
+            tracing::warn!(
+                "pack {}: visualizer code is not trusted, skipping (enable in Samples -> Packs first)",
+                m.id
+            );
             continue;
         }
         for v in crate::packs::viz_entries(&dir, &m) {
@@ -277,9 +512,11 @@ pub fn list_viz_packs(state: State<'_, AppState>) -> Result<Vec<VizPackSource>, 
 
 /// Write a show file as is: no frontmatter, unlike a song.
 #[tauri::command]
-pub fn write_text(path: String, text: String) -> Result<(), String> {
+pub fn write_text(path: String, text: String, state: State<'_, AppState>) -> Result<(), String> {
     show_file(&path)?;
-    files::write_text(&PathBuf::from(&path), &text).map_err(|e| format!("write {path}: {e}"))
+    let pb = PathBuf::from(&path);
+    check_write_allowed(&state, &pb)?;
+    files::write_text(&pb, &text).map_err(|e| format!("write {path}: {e}"))
 }
 
 /// The raw read and write commands serve show files only.
@@ -340,6 +577,7 @@ pub fn save_as(
     app_handle: tauri::AppHandle,
 ) -> Result<String, String> {
     let pb = PathBuf::from(&path);
+    check_write_allowed(&state, &pb)?;
     {
         // Under the lock, as in `save_current`.
         let mut session = state.session.lock();
@@ -349,6 +587,7 @@ pub fn save_as(
             session.tempo = b;
         }
     }
+    state.authorize_write(&pb);
 
     if let Some(dir) = state.app_data_dir() {
         snapshots::record(&dir, &pb, &code);
@@ -417,6 +656,7 @@ pub fn clear_recents(state: State<'_, AppState>) -> Result<(), String> {
 }
 
 fn push_recent(state: &State<'_, AppState>, path: PathBuf) {
+    state.authorize_read(&path);
     {
         let mut recents = state.recents.lock();
         recents.push(path);
@@ -856,8 +1096,12 @@ pub fn rename_library_path(
 /// Reveal `path` in the OS file manager (Finder / Explorer / xdg-open).
 #[tauri::command]
 pub fn reveal_in_os(path: String, state: State<'_, AppState>) -> Result<(), String> {
-    let target = guard_path(&state, &path)?;
-    library::reveal_in_os(&target)
+    let root = state.library_root();
+    let pb = PathBuf::from(&path);
+    if !library::within(&root, &pb) && !state.is_read_or_write_authorized(&pb) {
+        return Err(format!("{} is outside the library", pb.display()));
+    }
+    library::reveal_in_os(&pb)
 }
 
 fn guard_path(state: &State<'_, AppState>, path: &str) -> Result<PathBuf, String> {
@@ -993,67 +1237,74 @@ pub async fn test_provider_connection(
     }];
 
     let started = std::time::Instant::now();
-    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
-    let res = client
-        .stream_message(
-            "You are a connectivity diagnostic. Call ping_audio_engine immediately.",
-            &messages,
-            &tools,
-            &tx,
-        )
-        .await;
+    tokio::time::timeout(std::time::Duration::from_secs(20), async {
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let res = client
+            .stream_message(
+                "You are a connectivity diagnostic. Call ping_audio_engine immediately.",
+                &messages,
+                &tools,
+                &tx,
+            )
+            .await;
 
-    match res {
-        Ok(resp) => {
-            if let StopReason::Error(err) = resp.stop {
-                return Err(err);
-            }
-            let latency_ms = started.elapsed().as_millis() as u64;
-            let tools_supported = resp
-                .content
-                .iter()
-                .any(|b| matches!(b, ContentBlock::ToolUse { .. }));
-            let message = if tools_supported {
-                format!("Connected ({latency_ms} ms) — tool calling verified ✓")
-            } else {
-                format!(
-                    "Connected ({latency_ms} ms) — chat replied, but model did not call tools (cannot drive audio)"
-                )
-            };
-            Ok(ProviderTestResult {
-                latency_ms,
-                tools_supported,
-                message,
-            })
-        }
-        Err(first_err) if probe_profile.codec == "openai" => {
-            // Local/custom OpenAI-compatible servers (e.g. Ollama models without
-            // tool templates) reject `tools` with HTTP 400 while plain chat works.
-            let fallback_msgs = [ApiMessage {
-                role: "user".to_string(),
-                content: vec![ContentBlock::Text {
-                    text: "Reply with the single word OK.".to_string(),
-                }],
-            }];
-            let (tx2, _rx2) = tokio::sync::mpsc::unbounded_channel();
-            if let Ok(resp) = client
-                .stream_message("Reply concisely.", &fallback_msgs, &[], &tx2)
-                .await
-                && !matches!(resp.stop, StopReason::Error(_))
-            {
+        match res {
+            Ok(resp) => {
+                if let StopReason::Error(err) = resp.stop {
+                    return Err(err);
+                }
                 let latency_ms = started.elapsed().as_millis() as u64;
-                return Ok(ProviderTestResult {
+                let tools_supported = resp
+                    .content
+                    .iter()
+                    .any(|b| matches!(b, ContentBlock::ToolUse { .. }));
+                let message = if tools_supported {
+                    format!("Connected ({latency_ms} ms) — tool calling verified")
+                } else {
+                    format!(
+                        "Connected ({latency_ms} ms) — chat replied, but model did not call tools (cannot drive audio)"
+                    )
+                };
+                Ok(ProviderTestResult {
                     latency_ms,
-                    tools_supported: false,
-                    message: format!(
-                        "Connected ({latency_ms} ms) — chat works, but model rejects tool calling (cannot drive audio)"
-                    ),
-                });
+                    tools_supported,
+                    message,
+                })
             }
-            Err(first_err.to_string())
+            Err(first_err) if probe_profile.codec == "openai" => {
+                // Local/custom OpenAI-compatible servers (e.g. Ollama models without
+                // tool templates) reject `tools` with HTTP 400 while plain chat works.
+                let fallback_msgs = [ApiMessage {
+                    role: "user".to_string(),
+                    content: vec![ContentBlock::Text {
+                        text: "Reply with the single word OK.".to_string(),
+                    }],
+                }];
+                let (tx2, _rx2) = tokio::sync::mpsc::unbounded_channel();
+                if let Ok(resp) = client
+                    .stream_message("Reply concisely.", &fallback_msgs, &[], &tx2)
+                    .await
+                    && !matches!(resp.stop, StopReason::Error(_))
+                {
+                    let latency_ms = started.elapsed().as_millis() as u64;
+                    return Ok(ProviderTestResult {
+                        latency_ms,
+                        tools_supported: false,
+                        message: format!(
+                            "Connected ({latency_ms} ms) — chat works, but model rejects tool calling (cannot drive audio)"
+                        ),
+                    });
+                }
+                Err(first_err.to_string())
+            }
+            Err(e) => Err(e.to_string()),
         }
-        Err(e) => Err(e.to_string()),
-    }
+    })
+    .await
+    .map_err(|_| {
+        "Connection timed out after 20 seconds. Check the server address and your network connection."
+            .to_string()
+    })?
 }
 
 // ---------------------------------------------------------------------------
@@ -1320,30 +1571,49 @@ pub async fn export_audio(
     gain: Option<f32>,
     format: String,
     stems: bool,
-    app_handle: tauri::AppHandle,
+    state: State<'_, AppState>,
 ) -> Result<crate::export::ExportAudioResult, String> {
+    let out_pb = PathBuf::from(&path);
+    check_write_allowed(&state, &out_pb)?;
     let fmt = crate::export::AudioFormat::parse(&format)?;
-    let samples = app_handle
-        .state::<AppState>()
-        .sample_paths
-        .lock()
-        .clone()
-        .ok_or_else(|| {
-            "no sample set is available for offline rendering — pick or download one in the \
+    let samples = state.sample_paths.lock().clone().ok_or_else(|| {
+        "no sample set is available for offline rendering — pick or download one in the \
              Samples manager"
-                .to_string()
-        })?;
+            .to_string()
+    })?;
     // One export at a time: a second would compete for the CPU and could
     // write the same files.
     if EXPORT_RUNNING.swap(true, Ordering::SeqCst) {
         return Err("an export is already running".into());
     }
     let _running = RunGuard(&EXPORT_RUNNING);
+    let path_for_export = path.clone();
     let result = tauri::async_runtime::spawn_blocking(move || {
-        crate::export::export_audio(&code, &path, duration_secs, bpm, gain, fmt, stems, &samples)
+        crate::export::export_audio(
+            &code,
+            &path_for_export,
+            duration_secs,
+            bpm,
+            gain,
+            fmt,
+            stems,
+            &samples,
+        )
     })
-    .await;
-    result.map_err(|e| format!("export task failed: {e}"))?
+    .await
+    .map_err(|e| format!("export task failed: {e}"))??;
+    state.authorize_read(&out_pb);
+    for p in &result.paths {
+        state.authorize_read(Path::new(p));
+    }
+    for sp in &result.stem_paths {
+        let sp_pb = Path::new(sp);
+        state.authorize_read(sp_pb);
+        if let Some(stem_dir) = sp_pb.parent() {
+            state.authorize_dir(stem_dir);
+        }
+    }
+    Ok(result)
 }
 
 static EXPORT_RUNNING: AtomicBool = AtomicBool::new(false);
@@ -1355,12 +1625,17 @@ pub async fn export_midi(
     path: String,
     cycles: u32,
     bpm: Option<f64>,
+    state: State<'_, AppState>,
 ) -> Result<crate::export::ExportMidiResult, String> {
-    tauri::async_runtime::spawn_blocking(move || {
+    let out_pb = PathBuf::from(&path);
+    check_write_allowed(&state, &out_pb)?;
+    let result = tauri::async_runtime::spawn_blocking(move || {
         crate::export::export_midi(&code, &path, cycles, bpm)
     })
     .await
-    .map_err(|e| format!("export task failed: {e}"))?
+    .map_err(|e| format!("export task failed: {e}"))??;
+    state.authorize_read(Path::new(&result.path));
+    Ok(result)
 }
 
 // ---------------------------------------------------------------------------
@@ -1451,73 +1726,122 @@ pub fn raise_main_window(app: &tauri::AppHandle) {
     }
 }
 
-/// Called by the single-instance plugin when a second launch happens — either
-/// the user opened a `.strudel`/`.mid` file from the file manager, or ran
-/// `cycletron <verb>` to drive the transport from a keybind or a bar widget.
-///
-/// A transport verb deliberately does *not* raise the window: the whole point
-/// of `cycletron toggle` on a hotkey is to keep playing whatever you were
-/// looking at. Opening a file, or a bare relaunch, still brings us forward.
-pub fn handle_second_instance(app: &tauri::AppHandle, args: Vec<String>) {
+#[derive(Debug, Default, PartialEq)]
+pub(crate) struct ParsedInstanceArgs {
+    pub verbs: Vec<&'static str>,
+    pub tempo: Option<(&'static str, f64)>,
+    pub files: Vec<PathBuf>,
+    /// True when transport control verbs were passed with zero target files.
+    pub transport_only: bool,
+}
+
+pub(crate) fn parse_instance_args(args: &[String], cwd: Option<&Path>) -> ParsedInstanceArgs {
     use crate::playback::topic;
 
-    let mut paths: Vec<String> = Vec::new();
-    let mut verbs: Vec<&str> = Vec::new();
-    let mut tempo: Option<(&str, f64)> = None;
+    let mut out = ParsedInstanceArgs::default();
+    let mut saw_transport_verb = false;
 
-    let rest: Vec<String> = args.into_iter().skip(1).collect();
-    let mut it = rest.iter();
+    let rest: Vec<&str> = args.iter().skip(1).map(String::as_str).collect();
+    let mut it = rest.into_iter();
     while let Some(arg) = it.next() {
-        match arg.as_str() {
-            "play" => verbs.push(topic::PLAY),
-            "pause" => verbs.push(topic::PAUSE),
-            "toggle" => verbs.push(topic::PLAY_PAUSE),
+        match arg {
+            "play" => {
+                saw_transport_verb = true;
+                out.verbs.push(topic::PLAY);
+            }
+            "pause" => {
+                saw_transport_verb = true;
+                out.verbs.push(topic::PAUSE);
+            }
+            "toggle" => {
+                saw_transport_verb = true;
+                out.verbs.push(topic::PLAY_PAUSE);
+            }
             // "hush" is what a live coder reaches for; it is our stop.
-            "stop" | "hush" => verbs.push(topic::STOP),
+            "stop" | "hush" => {
+                saw_transport_verb = true;
+                out.verbs.push(topic::STOP);
+            }
             // Combined form (`tempo-nudge=-6`) survives GTK eating a bare `-6`
             // as an unknown option on the second-instance process.
             arg if arg.starts_with("tempo-nudge=") || arg.starts_with("tempo=") => {
+                saw_transport_verb = true;
                 let (verb, raw) = arg.split_once('=').unwrap();
                 match raw.parse::<f64>() {
-                    Ok(value) if verb == "tempo" => tempo = Some((topic::TEMPO, value)),
-                    Ok(value) => tempo = Some((topic::TEMPO_NUDGE, value)),
+                    Ok(value) if verb == "tempo" => out.tempo = Some((topic::TEMPO, value)),
+                    Ok(value) => out.tempo = Some((topic::TEMPO_NUDGE, value)),
                     Err(_) => tracing::warn!(
                         "`cycletron {verb}` needs a number, e.g. `tempo 128` or `tempo-nudge -2`"
                     ),
                 }
             }
             verb @ ("tempo" | "tempo-nudge") => {
+                saw_transport_verb = true;
                 // `--` lets a negative nudge pass through GTK/glib option
                 // parsing on the second process (`tempo-nudge -- -6`).
-                let mut raw = it.next().map(String::as_str);
+                let mut raw = it.next();
                 if raw == Some("--") {
-                    raw = it.next().map(String::as_str);
+                    raw = it.next();
                 }
                 match raw.and_then(|v| v.parse::<f64>().ok()) {
-                    Some(value) if verb == "tempo" => tempo = Some((topic::TEMPO, value)),
-                    Some(value) => tempo = Some((topic::TEMPO_NUDGE, value)),
+                    Some(value) if verb == "tempo" => out.tempo = Some((topic::TEMPO, value)),
+                    Some(value) => out.tempo = Some((topic::TEMPO_NUDGE, value)),
                     None => tracing::warn!(
                         "`cycletron {verb}` needs a number, e.g. `tempo 128` or `tempo-nudge -2`"
                     ),
                 }
             }
             "--" => {}
-            other if !other.starts_with('-') && std::path::Path::new(other).exists() => {
-                paths.push(other.to_string());
+            other if !other.starts_with('-') => {
+                let candidate = match cwd.filter(|c| !c.as_os_str().is_empty()) {
+                    Some(base) if !Path::new(other).is_absolute() => base.join(other),
+                    _ => PathBuf::from(other),
+                };
+                if candidate.exists() {
+                    out.files.push(candidate);
+                } else {
+                    tracing::warn!("ignoring unrecognized argument: {other}");
+                }
             }
             other => tracing::warn!("ignoring unrecognized argument: {other}"),
         }
     }
 
-    let should_raise = !paths.is_empty() || (verbs.is_empty() && tempo.is_none());
+    out.transport_only = saw_transport_verb && out.files.is_empty();
+    out
+}
+
+/// Called by the single-instance plugin when a second launch happens — either
+/// the user opened a `.strudel`/`.mid`/`.show.toml` file from the file manager,
+/// or ran `cycletron <verb>` to drive the transport from a keybind or bar widget.
+///
+/// A transport verb deliberately does *not* raise the window: the whole point
+/// of `cycletron toggle` on a hotkey is to keep playing whatever you were
+/// looking at. Opening a file, or a bare relaunch, still brings us forward.
+pub fn handle_second_instance(app: &tauri::AppHandle, args: Vec<String>, cwd: &str) {
+    let cwd_path = (!cwd.is_empty()).then(|| Path::new(cwd));
+    let parsed = parse_instance_args(&args, cwd_path);
+    let state = app.state::<AppState>();
+
+    let mut paths: Vec<String> = Vec::with_capacity(parsed.files.len());
+    for pb in &parsed.files {
+        if pb.is_dir() {
+            state.authorize_dir(pb);
+        } else {
+            state.authorize_read(pb);
+        }
+        paths.push(pb.to_string_lossy().into_owned());
+    }
+
+    let should_raise = !paths.is_empty() || (parsed.verbs.is_empty() && parsed.tempo.is_none());
     if should_raise {
         raise_main_window(app);
     }
 
-    for t in verbs {
+    for t in parsed.verbs {
         let _ = app.emit(t, ());
     }
-    if let Some((t, value)) = tempo {
+    if let Some((t, value)) = parsed.tempo {
         let _ = app.emit(t, value);
     }
     if !paths.is_empty() {
@@ -1619,5 +1943,96 @@ pub fn updater_install_kind() -> &'static str {
         } else {
             "package"
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_instance_args_resolves_relative_files_against_cwd_and_flags_transport_only() {
+        let tmp = tempfile::tempdir().unwrap();
+        let song = tmp.path().join("groove.strudel");
+        std::fs::write(&song, "s(\"bd\")").unwrap();
+
+        let transport = parse_instance_args(
+            &[
+                "cycletron".into(),
+                "tempo-nudge".into(),
+                "--".into(),
+                "-4".into(),
+            ],
+            Some(tmp.path()),
+        );
+        assert!(transport.transport_only);
+        assert_eq!(
+            transport.tempo,
+            Some((crate::playback::topic::TEMPO_NUDGE, -4.0))
+        );
+
+        let stop = parse_instance_args(&["cycletron".into(), "hush".into()], Some(tmp.path()));
+        assert!(stop.transport_only);
+        assert_eq!(stop.verbs, vec![crate::playback::topic::STOP]);
+
+        let with_file = parse_instance_args(
+            &["cycletron".into(), "groove.strudel".into()],
+            Some(tmp.path()),
+        );
+        assert!(!with_file.transport_only);
+        assert_eq!(with_file.files, vec![song.clone()]);
+        assert!(is_launchable_file(&song));
+    }
+
+    #[test]
+    fn sync_editor_code_records_baseline_and_clears_empty_editor_and_stale_review() {
+        use cycletron_core::types::ToolOutcome;
+
+        let state = AppState::new();
+        // Empty initial buffer is recorded on undo stack while current_pattern stays None.
+        sync_editor_code_before_turn(&state, Some(""));
+        assert!(state.session.lock().current_pattern.is_none());
+        state.session.lock().set_pattern("s(\"bd*4\")".into());
+        assert_eq!(state.session.lock().undo(), Some(""));
+
+        // Populate pattern + last_review, then verify unchanged code keeps review.
+        sync_editor_code_before_turn(&state, Some("s(\"bd*4\")"));
+        state.agent_write.lock().last_review = Some(crate::state::LastReview::new(
+            "s(\"bd*4\")".into(),
+            ToolOutcome::ok("ready", "REVIEW"),
+        ));
+        sync_editor_code_before_turn(&state, Some("s(\"bd*4\")"));
+        assert!(state.last_reviewed_code().is_some());
+
+        // Clearing editor sets current_pattern = None and drops stale review.
+        sync_editor_code_before_turn(&state, Some("   "));
+        assert!(state.session.lock().current_pattern.is_none());
+        assert!(state.last_reviewed_code().is_none());
+    }
+
+    #[test]
+    fn outside_library_confinement_checks_extensions_and_authorizations() {
+        let tmp = tempfile::tempdir().unwrap();
+        let lib = tmp.path().join("lib");
+        let ext = tmp.path().join("ext");
+        std::fs::create_dir_all(&lib).unwrap();
+        std::fs::create_dir_all(&ext).unwrap();
+
+        let state = AppState::new();
+        state.library.lock().root = lib.clone();
+
+        let ext_song = ext.join("track.strudel");
+        let ext_secret = ext.join("id_rsa");
+        std::fs::write(&ext_song, "s(\"bd\")").unwrap();
+        std::fs::write(&ext_secret, "secret").unwrap();
+
+        assert!(check_song_read_allowed(&state, &ext_song).is_err());
+        assert!(check_write_allowed(&state, &ext_song).is_err());
+
+        state.authorize_read(&ext_song);
+        assert!(check_song_read_allowed(&state, &ext_song).is_ok());
+        // Even if authorized, non-song extensions are rejected by song read check.
+        state.authorize_read(&ext_secret);
+        assert!(check_song_read_allowed(&state, &ext_secret).is_err());
     }
 }

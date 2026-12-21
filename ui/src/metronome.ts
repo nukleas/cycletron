@@ -23,14 +23,19 @@ function cueOutput(ctx: AudioContext): AudioNode {
 class Metronome {
     private enabled = false;
     private volume = 0.4;
-    private timerId: number | null = null;
+    private timerId: ReturnType<typeof setTimeout> | null = null;
     private nextBeatTime = 0;
     private beatNumber = 0;
     private btn: HTMLButtonElement | null = null;
+    private scheduledCtx: AudioContext | null = null;
+    private inited = false;
 
     init(): void {
+        if (this.inited) return;
         this.btn = document.getElementById('metronomeBtn') as HTMLButtonElement | null;
-        this.btn?.addEventListener('click', () => this.toggle());
+        if (!this.btn) return;
+        this.inited = true;
+        this.btn.addEventListener('click', () => this.toggle());
         this.updateUi();
     }
 
@@ -40,7 +45,7 @@ class Metronome {
 
     /** Restore persisted state. Called by boot once user settings load. */
     applyFromSettings(opts: {enabled: boolean; volume: number}): void {
-        this.volume = opts.volume;
+        this.volume = Math.max(0, Math.min(1, opts.volume));
         if (opts.enabled !== this.enabled) {
             this.toggle();
         } else {
@@ -59,15 +64,46 @@ class Metronome {
         return this.enabled;
     }
 
+    /**
+     * Called when playback starts/resumes or a rebuilt AudioContext becomes ready.
+     * Ensures pre-Play arming begins clicking immediately and re-locks beat phase
+     * to the scheduler's cycle boundaries.
+     */
+    onPlaybackStarted(): void {
+        if (!this.enabled) return;
+        this.stop();
+        this.start();
+    }
+
+    /** Called when `_rebuildEngine` finishes creating a fresh AudioContext without playing yet. */
+    onAudioReady(): void {
+        if (!this.enabled) return;
+        const ctx = window.strudelApp?.audioManager?.getAudioContext?.() ?? null;
+        if (!ctx) return;
+        if (this.timerId == null || this.scheduledCtx !== ctx) {
+            this.stop();
+            this.start();
+        }
+    }
+
+    /** Called when the audio engine tears down its AudioContext (e.g. sample-set reload). */
+    onAudioDisposed(): void {
+        this.stop();
+        this.scheduledCtx = null;
+    }
+
     private start(): void {
         const ctx = window.strudelApp?.audioManager?.getAudioContext?.();
         if (!ctx) {
-            // Audio isn't initialised yet — try again on next interaction. We
-            // mark enabled so the next play action will fire the metronome.
+            // Audio isn't initialised yet — `this.enabled` stays true so
+            // `onPlaybackStarted()` / `onAudioReady()` starts clicking on Play.
             return;
         }
-        this.beatNumber = 0;
-        this.nextBeatTime = ctx.currentTime + 0.05;
+        if (ctx.state !== 'running') {
+            void ctx.resume().catch(() => {});
+        }
+        this.scheduledCtx = ctx;
+        this.alignNextBeat(ctx, true);
         this.scheduleLoop();
     }
 
@@ -78,11 +114,46 @@ class Metronome {
         }
     }
 
+    /**
+     * Align `nextBeatTime` and `beatNumber` (0..3, 4 beats per cycle) to the
+     * scheduler's live cycle when playing, or advance forward to the next
+     * upcoming beat when free-running.
+     */
+    private alignNextBeat(ctx: AudioContext, initial: boolean): void {
+        const beatDuration = 60 / currentBpm();
+        const scheduler = window.strudelApp?.scheduler;
+        if (scheduler?.isPlaying()) {
+            const totalBeats = Math.max(0, scheduler.cycle) * 4;
+            const beatIndex = Math.ceil(totalBeats - 1e-6);
+            this.beatNumber = ((beatIndex % 4) + 4) % 4;
+            this.nextBeatTime = ctx.currentTime + (beatIndex - totalBeats) * beatDuration;
+            return;
+        }
+        if (initial || this.nextBeatTime <= 0) {
+            this.beatNumber = 0;
+            this.nextBeatTime = ctx.currentTime + 0.02;
+            return;
+        }
+        if (this.nextBeatTime < ctx.currentTime) {
+            const missedBeats = Math.ceil((ctx.currentTime - this.nextBeatTime) / beatDuration);
+            this.nextBeatTime += missedBeats * beatDuration;
+            this.beatNumber = (this.beatNumber + missedBeats) % 4;
+        }
+    }
+
     private scheduleLoop = (): void => {
         const ctx = window.strudelApp?.audioManager?.getAudioContext?.();
         if (!ctx || !this.enabled) {
             this.stop();
             return;
+        }
+        if (this.scheduledCtx !== ctx) {
+            this.scheduledCtx = ctx;
+            this.alignNextBeat(ctx, true);
+        } else if (this.nextBeatTime < ctx.currentTime) {
+            // Background timer throttling can delay a tick past one or more beats;
+            // jump forward to the next upcoming beat instead of firing past-due clicks.
+            this.alignNextBeat(ctx, false);
         }
         const beatDuration = 60 / currentBpm();
         while (this.nextBeatTime < ctx.currentTime + SCHEDULE_AHEAD) {
@@ -90,7 +161,7 @@ class Metronome {
             this.nextBeatTime += beatDuration;
             this.beatNumber = (this.beatNumber + 1) % 4;
         }
-        this.timerId = window.setTimeout(this.scheduleLoop, LOOK_AHEAD_MS);
+        this.timerId = setTimeout(this.scheduleLoop, LOOK_AHEAD_MS);
     };
 
     private scheduleClick(ctx: AudioContext, when: number, beat: number): void {
@@ -104,6 +175,10 @@ class Metronome {
         gain.gain.exponentialRampToValueAtTime(0.0001, when + 0.05);
         osc.connect(gain);
         gain.connect(cueOutput(ctx));
+        osc.onended = () => {
+            try { osc.disconnect(); } catch { /* already disconnected */ }
+            try { gain.disconnect(); } catch { /* already disconnected */ }
+        };
         osc.start(when);
         osc.stop(when + 0.06);
     }

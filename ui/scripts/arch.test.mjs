@@ -270,6 +270,23 @@ test('web-backend songForm matches Rust pickrestart_sections semantics', () => {
 
     // Numeric selectors are note patterns, not song forms.
     assert.equal(songForm('"<0 2 4 7>".slow(4).pickRestart([])'), null);
+
+    // P0-6: MAX_FORM_SLOTS (4096) cap prevents billion-element OOM in O(1) memory.
+    assert.equal(
+        songForm('"<intro@9999999999 drop@4>".pickRestart({intro: s("bd")})'),
+        null,
+    );
+    assert.equal(
+        songForm('"<intro!3000 drop!2000>".pickRestart({intro: s("bd")})'),
+        null,
+    );
+    assert.deepStrictEqual(
+        songForm('"<intro@2048 drop@2048>".pickRestart({intro: s("bd")})'),
+        [
+            {label: 'intro', start_cycle: 0, cycles: 2048},
+            {label: 'drop', start_cycle: 2048, cycles: 2048},
+        ],
+    );
 });
 
 test('Rust domain crates form a strict layered DAG without app dependencies', () => {

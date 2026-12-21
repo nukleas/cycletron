@@ -35,6 +35,68 @@ type MutableServices = { -readonly [K in keyof VizServices]: VizServices[K] };
  */
 const TRAIL_PREROLL_SECONDS = 3;
 
+/** Canonical frame-index → musical cycle conversion shared across fade detection, warm-up, and rendering. */
+export function cycleAtFrame(frame: number, fps: number, cps: number): number {
+    return (frame / fps) * cps;
+}
+
+/**
+ * True iff `frameIndex` is the first frame of a `'fade'` transition, detected
+ * by comparing `take` identity against `frameIndex - 1` rather than floating-point
+ * `entering.since < 1 / fps` (which misses dissolves under IEEE-754 rounding at
+ * tempos such as 90 BPM @ 30 fps or 69 BPM @ 30 fps).
+ */
+export function isDirectorFadeStart(director: Director, frameIndex: number, fps: number, cps: number): boolean {
+    if (!director.fades || frameIndex <= 0) return false;
+    const prev = director.at(cycleAtFrame(frameIndex - 1, fps, cps));
+    const curr = director.at(cycleAtFrame(frameIndex, fps, cps));
+    return curr.take !== prev.take && curr.entering?.kind === 'fade';
+}
+
+/**
+ * Earliest frame at which chunk warm-up must begin painting so both the active
+ * mode's trail buffer at `startFrame` AND any `Transitions.kept` dissolve source
+ * still visible at `startFrame` receive a full `TRAIL_PREROLL_SECONDS` preroll.
+ */
+export function computeWarmPaintStart(
+    director: Director,
+    hasTrailMode: (modeId: string) => boolean,
+    startFrame: number,
+    anyTrails: boolean,
+    fps: number,
+    cps: number,
+): number {
+    const trailFrames = Math.round(TRAIL_PREROLL_SECONDS * fps);
+    let paintFrom = Math.max(0, startFrame - (anyTrails ? trailFrames : 0));
+    if (!director.fades || startFrame <= 0) return paintFrom;
+
+    let probe = startFrame;
+    while (probe > 0) {
+        if (director.at(cycleAtFrame(probe, fps, cps)).entering?.kind !== 'fade') {
+            if (probe <= paintFrom) break;
+            probe = paintFrom;
+            if (director.at(cycleAtFrame(probe, fps, cps)).entering?.kind !== 'fade') break;
+        }
+        let fadeStart = probe;
+        while (fadeStart > 0 && !isDirectorFadeStart(director, fadeStart, fps, cps)) {
+            fadeStart--;
+        }
+        if (fadeStart <= 0) break;
+        const outFrame = fadeStart - 1;
+        const outMode = director.at(cycleAtFrame(outFrame, fps, cps)).mode;
+        const outPreroll = hasTrailMode(outMode) ? trailFrames : 0;
+        const needed = Math.max(0, outFrame - outPreroll);
+        if (needed < paintFrom) {
+            paintFrom = needed;
+        }
+        probe = outFrame;
+        if (probe <= paintFrom && director.at(cycleAtFrame(probe, fps, cps)).entering?.kind !== 'fade') {
+            break;
+        }
+    }
+    return paintFrom;
+}
+
 /**
  * Warm-up steps between yields to the event loop. At 120, six jobs on a
  * four-core Linux machine still grew a page to 6 GB; at 12 every page stayed
@@ -193,9 +255,16 @@ export class OfflineRender {
         // Only trails, and the frame a fade dissolves from, need painting to warm.
         const warm = opts.startFrame;
         const trails = [...this.tracks.values()].some((t) => t.def.trailFade !== undefined);
-        const preroll = trails ? Math.round(TRAIL_PREROLL_SECONDS * this.fps) : 0;
+        const paintFrom = computeWarmPaintStart(
+            this.director,
+            (modeId) => this.tracks.get(modeId)?.def.trailFade !== undefined,
+            warm,
+            trails,
+            this.fps,
+            this.cps,
+        );
         while (this.next < warm) {
-            this.step(this.next >= warm - preroll || this.isFadeStart(this.next + 1));
+            this.step(this.next >= paintFrom || this.isFadeStart(this.next + 1));
             // A long synchronous warm-up starves WebKitGTK's garbage collector, which
             // runs off the event loop: pages grew to 6–8 GB on Linux and WebKit
             // killed the hidden ones (2026-11-10). Yield often.
@@ -237,21 +306,27 @@ export class OfflineRender {
         return new Promise((resolve, reject) => this.canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('toBlob failed'))), 'image/png'));
     }
 
+    private cycleOf(frame: number): number {
+        return cycleAtFrame(frame, this.fps, this.cps);
+    }
+
     /** Whether `frameIndex` is the first frame of a `fade` transition (so the preceding frame must be kept). */
     private isFadeStart(frameIndex: number): boolean {
-        if (!this.director.fades) return false;
-        const entering = this.director.at((frameIndex / this.fps) * this.cps).entering;
-        return entering?.kind === 'fade' && entering.since < 1 / this.fps;
+        return isDirectorFadeStart(this.director, frameIndex, this.fps, this.cps);
     }
 
     private step(paint: boolean): void {
+        const frameIndex = this.next;
         const dt = 1 / this.fps;
-        const t = this.next * dt;
-        this.next += 1;
+        const t = frameIndex / this.fps;
+        this.next = frameIndex + 1;
         const s = this.s;
         this.analyser.read(t, s.freqData!, s.timeData!);
         Object.assign(s, bandEnergies(s.freqData!, s.sensitivity));
-        s.cycle = t * this.cps;
+        s.cycle = this.cycleOf(frameIndex);
+        // Probe `frameIndex + 1` BEFORE `director.at(s.cycle)` so the director's
+        // internal overlay clock (`this.t`) stays anchored to the current frame.
+        const keepForFade = paint && this.isFadeStart(this.next);
         const frame = this.director.at(s.cycle);
         const theme = paletteTheme(frame.palette, this.baseTheme);
         if (theme !== s.theme) {
@@ -284,9 +359,6 @@ export class OfflineRender {
         }
         this.shown = track;
         const drawing = performance.now();
-        // `this.next` was already incremented, so `this.next` is the upcoming frame index.
-        // Only copy the canvas on the single frame right before a fade starts, rather than every frame.
-        const keepForFade = this.isFadeStart(this.next);
         paintFrame(this.ctx, track.def, track.mode, layers, s, {
             scanlines: frame.scanlines ? this.scanlineOffset : null,
             view: frame.view ?? undefined,
@@ -301,7 +373,12 @@ export class OfflineRender {
     }
 }
 
-const render = new OfflineRender(document.getElementById('stage') as HTMLCanvasElement);
-(window as unknown as {vizRender: OfflineRender}).vizRender = render;
-// Inside `cycletron render` the page is a worker; under Playwright it waits to be driven.
-if (isTauri) void runDriver(render);
+const stageCanvas = typeof document !== 'undefined'
+    ? (document.getElementById('stage') as HTMLCanvasElement | null)
+    : null;
+if (stageCanvas) {
+    const render = new OfflineRender(stageCanvas);
+    (window as unknown as {vizRender: OfflineRender}).vizRender = render;
+    // Inside `cycletron render` the page is a worker; under Playwright it waits to be driven.
+    if (isTauri) void runDriver(render);
+}

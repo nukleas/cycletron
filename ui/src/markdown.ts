@@ -12,14 +12,54 @@ import {escapeHtml} from './html.js';
 import {highlightJsToHtml, isHighlightableLang} from './code-highlight.js';
 
 const ALLOWED_LINK_PROTOCOLS = new Set(['http:', 'https:', 'mailto:']);
+const EXTERNAL_IMAGE_PROTOCOLS = new Set(['http:', 'https:']);
+
+function resolveBaseHref(): string {
+    if (typeof window !== 'undefined' && window.location?.href) {
+        return window.location.href;
+    }
+    if (typeof location !== 'undefined' && location?.href) {
+        return location.href;
+    }
+    return 'https://cycletron.local/';
+}
 
 function sanitizeHref(href: string): string | null {
     try {
-        const url = new URL(href, window.location.href);
+        const url = new URL(href, resolveBaseHref());
         return ALLOWED_LINK_PROTOCOLS.has(url.protocol) ? href : null;
     } catch {
         return null;
     }
+}
+
+function sanitizeExternalImageLink(href: string): string | null {
+    try {
+        const trimmed = href.trim();
+        if (!trimmed) return null;
+        const url = new URL(trimmed, resolveBaseHref());
+        return EXTERNAL_IMAGE_PROTOCOLS.has(url.protocol) ? url.href : null;
+    } catch {
+        return null;
+    }
+}
+
+function hasControlChars(s: string): boolean {
+    for (let i = 0; i < s.length; i++) {
+        const code = s.charCodeAt(i);
+        if (code <= 0x1f || code === 0x7f) return true;
+    }
+    return false;
+}
+
+function sanitizeDocImageSrc(href: string): string | null {
+    const trimmed = href.trim();
+    if (!trimmed || hasControlChars(trimmed)) return null;
+    if (/^data:image\//i.test(trimmed)) return trimmed;
+    if (/^blob:/i.test(trimmed)) return trimmed;
+    // Reject protocol-relative (`//host/...`) and any explicit URL scheme (`http:`, `javascript:`, `data:text/...`).
+    if (trimmed.startsWith('//') || /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed)) return null;
+    return trimmed;
 }
 
 const md = new Marked({
@@ -36,6 +76,15 @@ const md = new Marked({
             const titleAttr = title ? ` title="${escapeHtml(title)}"` : '';
             return `<a href="${escapeHtml(safeHref)}"${titleAttr} rel="noopener">${label}</a>`;
         },
+        image({href, title, text}) {
+            // Never auto-load external images in untrusted LLM replies or release notes:
+            // automatic GET requests allow prompt-injected markdown to exfiltrate buffer text.
+            const label = escapeHtml(text ? `[image: ${text}]` : '[image]');
+            const safeHref = sanitizeExternalImageLink(href);
+            if (!safeHref) return label;
+            const titleAttr = title ? ` title="${escapeHtml(title)}"` : '';
+            return `<a href="${escapeHtml(safeHref)}"${titleAttr} rel="noopener" target="_blank">${label}</a>`;
+        },
         codespan({text}) {
             return `<code class="ai-inline-code">${escapeHtml(text)}</code>`;
         },
@@ -51,10 +100,13 @@ function anchor(text: string): string {
     return `doc-${text.toLowerCase().replace(/<[^>]*>/g, '').replace(/[^\w\- ]/g, '').trim().replace(/ /g, '-')}`;
 }
 
-// A doc shipped with the app (Help pages): trusted, so headings get anchors
-// and its `#` links jump to them. Other links follow the chat's rules.
+// A doc shipped with the app (Help pages): headings get anchors and `#` links
+// jump to them, while raw HTML is still escaped and images are restricted to local/data/blob URLs.
 const docs = new Marked({
     renderer: {
+        html({text}) {
+            return escapeHtml(text);
+        },
         heading({tokens, depth}) {
             const html = this.parser.parseInline(tokens);
             return `<h${depth} id="${anchor(html)}" class="doc-h${depth}">${html}</h${depth}>`;
@@ -66,6 +118,12 @@ const docs = new Marked({
             if (!safeHref) return label;
             const titleAttr = title ? ` title="${escapeHtml(title)}"` : '';
             return `<a href="${escapeHtml(safeHref)}"${titleAttr} rel="noopener" target="_blank">${label}</a>`;
+        },
+        image({href, title, text}) {
+            const safeSrc = sanitizeDocImageSrc(href);
+            if (!safeSrc) return escapeHtml(text ? `[image: ${text}]` : '[image]');
+            const titleAttr = title ? ` title="${escapeHtml(title)}"` : '';
+            return `<img src="${escapeHtml(safeSrc)}" alt="${escapeHtml(text || '')}"${titleAttr}>`;
         },
         code({text}) {
             return `<pre class="help-code"><code>${escapeHtml(text)}</code></pre>`;

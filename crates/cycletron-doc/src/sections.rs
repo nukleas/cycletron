@@ -129,9 +129,9 @@ fn clean_id(id: &str) -> String {
 }
 
 fn byte_to_line(code: &str, byte: usize) -> usize {
-    code[..byte.min(code.len())]
-        .bytes()
-        .filter(|&b| b == b'\n')
+    code.as_bytes()[..byte.min(code.len())]
+        .iter()
+        .filter(|&&b| b == b'\n')
         .count()
 }
 
@@ -224,27 +224,120 @@ fn infer_sections_binding_name(code: &str, form: &[Section]) -> Option<String> {
     None
 }
 
+/// Byte ranges of YAML frontmatter, comments (`//`, `/* */`), and string
+/// literals (`"`, `'`, `` ` ``) so top-level keyword searches never match
+/// inside prose or strings.
+fn non_code_ranges(code: &str) -> Vec<(usize, usize)> {
+    let bytes = code.as_bytes();
+    let mut ranges = Vec::new();
+    let mut i = 0usize;
+
+    if code.starts_with("---\n") || code.starts_with("---\r\n") {
+        let mut pos = if code.starts_with("---\r\n") { 5 } else { 4 };
+        while pos < bytes.len() {
+            let line_end = code[pos..]
+                .find('\n')
+                .map_or(bytes.len(), |off| pos + off + 1);
+            if code[pos..line_end].trim() == "---" {
+                ranges.push((0, line_end));
+                i = line_end;
+                break;
+            }
+            pos = line_end;
+        }
+    }
+
+    while i < bytes.len() {
+        match bytes[i] {
+            b'/' if i + 1 < bytes.len() && bytes[i + 1] == b'/' => {
+                let start = i;
+                i += 2;
+                while i < bytes.len() && bytes[i] != b'\n' {
+                    i += 1;
+                }
+                ranges.push((start, i));
+            }
+            b'/' if i + 1 < bytes.len() && bytes[i + 1] == b'*' => {
+                let start = i;
+                i += 2;
+                while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                    i += 1;
+                }
+                i = (i + 2).min(bytes.len());
+                ranges.push((start, i));
+            }
+            b'"' | b'\'' | b'`' => {
+                let q = bytes[i];
+                let start = i;
+                i += 1;
+                while i < bytes.len() {
+                    if bytes[i] == b'\\' {
+                        i = (i + 2).min(bytes.len());
+                        continue;
+                    }
+                    if bytes[i] == q {
+                        i += 1;
+                        break;
+                    }
+                    i += 1;
+                }
+                ranges.push((start, i));
+            }
+            _ => i += 1,
+        }
+    }
+    ranges
+}
+
+fn is_non_code(ranges: &[(usize, usize)], pos: usize) -> bool {
+    let idx = ranges.partition_point(|&(start, _)| start <= pos);
+    idx > 0 && pos < ranges[idx - 1].1
+}
+
+fn skip_ws_and_comments(code: &str, mut i: usize, limit: usize) -> usize {
+    let bytes = code.as_bytes();
+    let limit = limit.min(bytes.len());
+    while i < limit {
+        if bytes[i].is_ascii_whitespace() {
+            i += 1;
+        } else if bytes[i] == b'/' && i + 1 < limit && bytes[i + 1] == b'/' {
+            i += 2;
+            while i < limit && bytes[i] != b'\n' {
+                i += 1;
+            }
+        } else if bytes[i] == b'/' && i + 1 < limit && bytes[i + 1] == b'*' {
+            i += 2;
+            while i + 1 < limit && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                i += 1;
+            }
+            i = (i + 2).min(limit);
+        } else {
+            break;
+        }
+    }
+    i
+}
+
 /// Return the interior byte range (exclusive of braces) of the object bound to
 /// `name`. Prefers the real file parser (exact span for any binding name /
 /// formatting); falls back to a hand-rolled `const NAME = {` scan when the
 /// document doesn't parse or the binding isn't an object literal.
 fn find_binding_object(code: &str, name: &str) -> Option<(usize, usize)> {
+    let masked = non_code_ranges(code);
     if let Some(b) = crate::structure::find_binding(code, name)
+        && !is_non_code(&masked, b.expr_start)
         && let Some(range) = object_interior(code, b.expr_start, b.expr_end)
     {
         return Some(range);
     }
-    find_binding_object_scan(code, name)
+    find_binding_object_scan_masked(code, name, &masked)
 }
 
 /// If the binding span `[expr_start, expr_end)` is an object literal, return the
 /// interior byte range (after `{`, before the matching `}`).
 fn object_interior(code: &str, expr_start: usize, expr_end: usize) -> Option<(usize, usize)> {
     let bytes = code.as_bytes();
-    let mut i = expr_start;
-    while i < expr_end && bytes[i].is_ascii_whitespace() {
-        i += 1;
-    }
+    let i = skip_ws_and_comments(code, expr_start, expr_end);
     if i >= expr_end || bytes[i] != b'{' {
         return None;
     }
@@ -255,9 +348,19 @@ fn object_interior(code: &str, expr_start: usize, expr_end: usize) -> Option<(us
     Some((i + 1, close))
 }
 
+#[cfg(test)]
+fn find_binding_object_scan(code: &str, name: &str) -> Option<(usize, usize)> {
+    let masked = non_code_ranges(code);
+    find_binding_object_scan_masked(code, name, &masked)
+}
+
 /// Hand-rolled fallback: find `const name = {` / `let …` / `var …` and return
 /// the object's interior byte range (exclusive of braces).
-fn find_binding_object_scan(code: &str, name: &str) -> Option<(usize, usize)> {
+fn find_binding_object_scan_masked(
+    code: &str,
+    name: &str,
+    masked: &[(usize, usize)],
+) -> Option<(usize, usize)> {
     let bytes = code.as_bytes();
     let mut search_from = 0;
     while search_from < code.len() {
@@ -267,6 +370,10 @@ fn find_binding_object_scan(code: &str, name: &str) -> Option<(usize, usize)> {
         };
         let name_at = search_from + rel;
         let after = name_at + name.len();
+        if is_non_code(masked, name_at) {
+            search_from = after;
+            continue;
+        }
         // Word boundaries around `name`.
         let before_ok = name_at == 0
             || (!bytes[name_at - 1].is_ascii_alphanumeric() && bytes[name_at - 1] != b'_');
@@ -276,33 +383,39 @@ fn find_binding_object_scan(code: &str, name: &str) -> Option<(usize, usize)> {
             search_from = after;
             continue;
         }
-        // Keyword immediately before (const/let/var), skipping whitespace.
+        // Keyword immediately before (const/let/var), skipping whitespace and comments.
         let mut j = name_at;
-        while j > 0 && bytes[j - 1].is_ascii_whitespace() {
-            j -= 1;
+        while j > 0 {
+            if bytes[j - 1].is_ascii_whitespace() || is_non_code(masked, j - 1) {
+                j -= 1;
+            } else {
+                break;
+            }
+        }
+        while j < name_at && !code.is_char_boundary(j) {
+            j += 1;
         }
         let kw_start = code[..j]
-            .rfind(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
-            .map(|p| p + 1)
-            .unwrap_or(0);
+            .char_indices()
+            .rev()
+            .find(|&(_, c)| !(c.is_ascii_alphanumeric() || c == '_'))
+            .map_or(0, |(p, c)| p + c.len_utf8());
+        if is_non_code(masked, kw_start) {
+            search_from = after;
+            continue;
+        }
         let kw = &code[kw_start..j];
         if !matches!(kw, "const" | "let" | "var") {
             search_from = after;
             continue;
         }
         // After name: `= {`.
-        let mut i = after;
-        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
-            i += 1;
-        }
-        if i >= bytes.len() || bytes[i] != b'=' {
+        let i = skip_ws_and_comments(code, after, bytes.len());
+        if i >= bytes.len() || bytes[i] != b'=' || bytes.get(i + 1) == Some(&b'=') {
             search_from = after;
             continue;
         }
-        i += 1;
-        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
-            i += 1;
-        }
+        let i = skip_ws_and_comments(code, i + 1, bytes.len());
         if i < bytes.len() && bytes[i] == b'{' {
             let body_start = i + 1;
             if let Some(close) = find_matching(code, i, b'{', b'}') {
@@ -316,18 +429,27 @@ fn find_binding_object_scan(code: &str, name: &str) -> Option<(usize, usize)> {
 
 /// Returns inclusive-exclusive byte range of the `{…}` body (inside braces).
 fn find_form_object(code: &str) -> Option<(usize, usize)> {
+    let masked = non_code_ranges(code);
+    let bytes = code.as_bytes();
     // Prefer pickRestart, then arrange.
     for needle in [".pickRestart(", "pickRestart(", ".arrange(", "arrange("] {
         let mut search_from = 0;
         while let Some(rel) = code[search_from..].find(needle) {
             let call = search_from + rel;
             let after_paren = call + needle.len();
-            // Skip whitespace to the opening `{`.
-            let mut i = after_paren;
-            let bytes = code.as_bytes();
-            while i < bytes.len() && bytes[i].is_ascii_whitespace() {
-                i += 1;
+            if is_non_code(&masked, call) {
+                search_from = after_paren;
+                continue;
             }
+            if !needle.starts_with('.')
+                && call > 0
+                && (bytes[call - 1].is_ascii_alphanumeric() || bytes[call - 1] == b'_')
+            {
+                search_from = after_paren;
+                continue;
+            }
+            // Skip whitespace and comments to the opening `{`.
+            let i = skip_ws_and_comments(code, after_paren, bytes.len());
             if i < bytes.len() && bytes[i] == b'{' {
                 let body_start = i + 1;
                 if let Some(close) = find_matching(code, i, b'{', b'}') {
@@ -348,25 +470,23 @@ fn parse_object_entries(code: &str, body_start: usize, body_end: usize) -> Vec<S
     let mut index = 0usize;
 
     while i < body_end {
-        // Skip whitespace and commas.
-        while i < body_end && (bytes[i].is_ascii_whitespace() || bytes[i] == b',') {
-            i += 1;
+        // Skip whitespace, commas, `//` line comments, and `/* ... */` block comments.
+        loop {
+            let next = skip_ws_and_comments(code, i, body_end);
+            if next < body_end && bytes[next] == b',' {
+                i = next + 1;
+            } else {
+                i = next;
+                break;
+            }
         }
         if i >= body_end {
             break;
-        }
-        // Skip line comments.
-        if bytes[i] == b'/' && i + 1 < body_end && bytes[i + 1] == b'/' {
-            while i < body_end && bytes[i] != b'\n' {
-                i += 1;
-            }
-            continue;
         }
 
         // Identifier.
         let id_start = i;
         if !(bytes[i].is_ascii_alphabetic() || bytes[i] == b'_') {
-            // Can't parse — advance one to avoid infinite loop.
             i += 1;
             continue;
         }
@@ -376,19 +496,14 @@ fn parse_object_entries(code: &str, body_start: usize, body_end: usize) -> Vec<S
         }
         let id = code[id_start..i].to_string();
 
-        // Whitespace then `:`.
-        while i < body_end && bytes[i].is_ascii_whitespace() {
-            i += 1;
-        }
+        // Whitespace / comments then `:`.
+        i = skip_ws_and_comments(code, i, body_end);
         if i >= body_end || bytes[i] != b':' {
             continue;
         }
-        i += 1; // skip ':'
-        while i < body_end && bytes[i].is_ascii_whitespace() {
-            i += 1;
-        }
+        i = skip_ws_and_comments(code, i + 1, body_end);
         let expr_start = i;
-        let expr_end = scan_expr_end(code, i, body_end);
+        let (expr_end, next_pos) = scan_expr_end(code, i, body_end);
         let entry_start = id_start;
         let entry_end = expr_end;
         index += 1;
@@ -400,15 +515,18 @@ fn parse_object_entries(code: &str, body_start: usize, body_end: usize) -> Vec<S
             expr_start,
             expr_end,
         });
-        i = expr_end;
+        i = next_pos;
     }
     out
 }
 
 /// Scan one expression until a top-level comma or end of object body.
-fn scan_expr_end(code: &str, start: usize, limit: usize) -> usize {
+/// Returns `(expr_end, stop_pos)` where `expr_end` trims trailing whitespace
+/// and trailing comments after the expression's last code byte.
+fn scan_expr_end(code: &str, start: usize, limit: usize) -> (usize, usize) {
     let bytes = code.as_bytes();
     let mut i = start;
+    let mut last_code_end = start;
     let mut paren = 0i32;
     let mut bracket = 0i32;
     let mut brace = 0i32;
@@ -426,49 +544,52 @@ fn scan_expr_end(code: &str, start: usize, limit: usize) -> usize {
                 in_str = None;
             }
             i += 1;
+            last_code_end = i;
+            continue;
+        }
+        if b == b'/' && i + 1 < limit && bytes[i + 1] == b'/' {
+            i += 2;
+            while i < limit && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if b == b'/' && i + 1 < limit && bytes[i + 1] == b'*' {
+            i += 2;
+            while i + 1 < limit && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                i += 1;
+            }
+            i = (i + 2).min(limit);
+            continue;
+        }
+        if b.is_ascii_whitespace() {
+            i += 1;
             continue;
         }
         match b {
             b'"' | b'\'' | b'`' => in_str = Some(b),
             b'(' => paren += 1,
-            b')' => paren -= 1,
+            b')' => paren = (paren - 1).max(0),
             b'[' => bracket += 1,
-            b']' => bracket -= 1,
+            b']' => bracket = (bracket - 1).max(0),
             b'{' => brace += 1,
             b'}' => {
                 if brace == 0 {
-                    // End of the pickRestart object (shouldn't usually hit here
-                    // because limit is before the closing brace).
-                    return i;
+                    return (last_code_end, i);
                 }
                 brace -= 1;
             }
-            b',' if paren == 0 && bracket == 0 && brace == 0 => return i,
-            b'/' if i + 1 < limit
-                && bytes[i + 1] == b'/'
-                && paren == 0
-                && bracket == 0
-                && brace == 0 =>
-            {
-                // Line comment at top level of expr (rare) — skip to EOL.
-                while i < limit && bytes[i] != b'\n' {
-                    i += 1;
-                }
-                continue;
-            }
+            b',' if paren == 0 && bracket == 0 && brace == 0 => return (last_code_end, i),
             _ => {}
         }
         i += 1;
+        last_code_end = i;
     }
-    // Trim trailing whitespace from the expression span.
-    let mut end = i;
-    while end > start && bytes[end - 1].is_ascii_whitespace() {
-        end -= 1;
-    }
-    end
+    (last_code_end, i)
 }
 
-/// Find the index of the matching closer for `open` at `open_idx`.
+/// Find the index of the matching closer for `open` at `open_idx`, ignoring
+/// delimiters inside strings, `//` line comments, and `/* ... */` block comments.
 fn find_matching(code: &str, open_idx: usize, open: u8, close: u8) -> Option<usize> {
     let bytes = code.as_bytes();
     if open_idx >= bytes.len() || bytes[open_idx] != open {
@@ -477,11 +598,8 @@ fn find_matching(code: &str, open_idx: usize, open: u8, close: u8) -> Option<usi
     let mut depth = 0i32;
     let mut in_str: Option<u8> = None;
     let mut escape = false;
-    #[expect(
-        clippy::needless_range_loop,
-        reason = "i is also the returned span position, not just an index"
-    )]
-    for i in open_idx..bytes.len() {
+    let mut i = open_idx;
+    while i < bytes.len() {
         let b = bytes[i];
         if let Some(q) = in_str {
             if escape {
@@ -491,6 +609,22 @@ fn find_matching(code: &str, open_idx: usize, open: u8, close: u8) -> Option<usi
             } else if b == q {
                 in_str = None;
             }
+            i += 1;
+            continue;
+        }
+        if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
+            i += 2;
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'*' {
+            i += 2;
+            while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                i += 1;
+            }
+            i = (i + 2).min(bytes.len());
             continue;
         }
         match b {
@@ -504,6 +638,7 @@ fn find_matching(code: &str, open_idx: usize, open: u8, close: u8) -> Option<usi
             }
             _ => {}
         }
+        i += 1;
     }
     None
 }
@@ -689,5 +824,54 @@ $: "<intro build>".slow(2).pickRestart({
         assert!(new_code.contains(r#"build: s("cp*4")"#));
         assert!(new_code.contains("build: arrangement.build")); // alias untouched
         assert!(!new_code.contains("hh*16"));
+    }
+
+    #[test]
+    fn skips_apostrophes_and_parens_inside_comments_and_ignores_commented_forms() {
+        let code = r#"// Example: "<fake1 fake2>".pickRestart({ fake1: s("bd"), fake2: s("sd") })
+/* const sections = { fake_block: s("hh") }; */
+const doc_str = ".pickRestart({ fake_str: s('cp') }) const sections = { fake_str2: s('cp') }";
+const sections = {
+  /* opening block comment with } and , */
+  intro: stack(
+    s("bd*4"), // don't clip )
+    /* another } ), ' */ s("hh*8")
+  ),
+  drop: stack(
+    s("bd*4").gain(0.9), // let's hit (hard)
+    s("cp*2")
+  ),
+  outro: note("c2").s("sine") // final bar — ø 🎵
+};
+$: "<intro@4 drop@8 outro@4>".pickRestart({
+  intro: sections.intro, // 4 bars
+  drop: sections.drop,
+  outro: sections.outro // trailing comment
+})
+"#;
+        let secs = list_sections(code);
+        let ids: Vec<_> = secs.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(ids, ["intro", "drop", "outro"]);
+        assert!(secs[0].preview.contains("stack("));
+
+        let (updated, id) = upsert_section(code, "drop", r#"s("bd*8")"#).unwrap();
+        assert_eq!(id, "drop");
+        assert!(updated.contains(r#"drop: s("bd*8"),"#));
+        assert!(updated.contains("intro: stack("));
+        assert!(updated.contains("// final bar — ø 🎵"));
+        assert!(updated.contains("drop: sections.drop"));
+    }
+
+    #[test]
+    fn multibyte_utf8_before_binding_scan_never_panics() {
+        for glyph in ["ø", "—", "“", "🎵"] {
+            let malformed =
+                format!("{glyph}const sections = {{ intro: s(\"bd\"), drop: s(\"hh\") }}; !!!");
+            let _ = find_binding_object_scan(&malformed, "sections");
+            let secs = list_sections(&malformed);
+            assert_eq!(secs.len(), 2, "failed for glyph {glyph}");
+            let single = format!("{glyph}sections = {{ a: 1 }}");
+            assert_eq!(find_binding_object_scan(&single, "sections"), None);
+        }
     }
 }

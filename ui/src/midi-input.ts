@@ -53,7 +53,7 @@ class MidiInput {
     private async rescanIfChanged(): Promise<void> {
         if (!isTauri) return;
         const devices = await this.listDevices();
-        const sig = devices.map((d) => d.id).sort().join('|');
+        const sig = deviceSignature(devices);
         if (sig !== this.lastDeviceSig) {
             console.info('[midi-input] device set changed → reconnecting');
             await this.startListening();
@@ -94,6 +94,7 @@ class MidiInput {
 
     async startListening(): Promise<void> {
         if (!isTauri) return;
+        midiMonitor.allNotesOff();
         try {
             await invoke('start_midi_input_listening', {deviceId: this.deviceId});
             this.listening = true;
@@ -105,11 +106,12 @@ class MidiInput {
         // Snapshot the current device set so focus-rescan can detect changes.
         try {
             const devices = await this.listDevices();
-            this.lastDeviceSig = devices.map((d) => d.id).sort().join('|');
+            this.lastDeviceSig = deviceSignature(devices);
         } catch { /* ignore */ }
     }
 
     async stopListening(): Promise<void> {
+        midiMonitor.allNotesOff();
         if (!isTauri) return;
         try {
             await invoke('stop_midi_input_listening');
@@ -166,6 +168,10 @@ class MidiInput {
             el.classList.remove('flash');
         }, 90);
     }
+}
+
+export function deviceSignature(devices: ReadonlyArray<MidiDeviceInfo>): string {
+    return devices.map((d) => `${d.id}:${d.name}`).sort().join('|');
 }
 
 export const midiInput = new MidiInput();
