@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-classify-dropped-path"
+description = "Enables the classify_dropped_path command without any pre-configured scope."
+commands.allow = ["classify_dropped_path"]
+
+[[permission]]
+identifier = "deny-classify-dropped-path"
+description = "Denies the classify_dropped_path command without any pre-configured scope."
+commands.deny = ["classify_dropped_path"]

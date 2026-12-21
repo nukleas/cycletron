@@ -120,17 +120,11 @@ pub fn packs_root(library_root: &Path) -> PathBuf {
     library_root.join(PACKS_DIR)
 }
 
-/// Ensure `Packs/` exists (called from library prepare).
+/// Ensure `Packs/` exists on disk (only called when installing packs or opening
+/// the Packs folder).
 pub fn ensure_packs_dir(library_root: &Path) -> Result<(), String> {
     let root = packs_root(library_root);
     fs::create_dir_all(&root).map_err(|e| format!("create {}: {e}", root.display()))
-}
-
-/// `Packs/` under the current library root, best-effort created.
-pub(crate) fn ensured_packs_root(state: &State<'_, AppState>) -> PathBuf {
-    let lib = state.library_root();
-    let _ = ensure_packs_dir(&lib);
-    packs_root(&lib)
 }
 
 pub(crate) fn read_enabled(packs: &Path) -> EnabledFile {
@@ -578,9 +572,8 @@ fn resolve_load(dir: &Path, m: &PackManifest) -> Result<PackLoadResult, String> 
 
 // --- commands -------------------------------------------------------------
 
-#[tauri::command]
-pub fn list_packs(state: State<'_, AppState>) -> Result<Vec<PackSummary>, String> {
-    let packs = ensured_packs_root(&state);
+pub(crate) fn list_packs_inner(state: &AppState) -> Result<Vec<PackSummary>, String> {
+    let packs = packs_root(&state.library_root());
     let enabled: HashSet<String> = read_enabled(&packs).enabled.into_iter().collect();
     let mut out = Vec::new();
     let app_data = state.app_data_dir();
@@ -622,6 +615,11 @@ pub fn list_packs(state: State<'_, AppState>) -> Result<Vec<PackSummary>, String
 }
 
 #[tauri::command]
+pub fn list_packs(state: State<'_, AppState>) -> Result<Vec<PackSummary>, String> {
+    list_packs_inner(&state)
+}
+
+#[tauri::command]
 pub fn enable_pack(
     id: String,
     trust_viz: Option<bool>,
@@ -649,10 +647,8 @@ pub fn disable_pack(id: String, state: State<'_, AppState>) -> Result<(), String
     Ok(())
 }
 
-/// Resolve every enabled pack for the frontend to decode.
-#[tauri::command]
-pub fn load_enabled_packs(state: State<'_, AppState>) -> Result<Vec<PackLoadResult>, String> {
-    let packs = ensured_packs_root(&state);
+pub(crate) fn load_enabled_packs_inner(state: &AppState) -> Result<Vec<PackLoadResult>, String> {
+    let packs = packs_root(&state.library_root());
     let en = read_enabled(&packs);
     let mut out = Vec::new();
     for id in &en.enabled {
@@ -675,6 +671,12 @@ pub fn load_enabled_packs(state: State<'_, AppState>) -> Result<Vec<PackLoadResu
         }
     }
     Ok(out)
+}
+
+/// Resolve every enabled pack for the frontend to decode.
+#[tauri::command]
+pub fn load_enabled_packs(state: State<'_, AppState>) -> Result<Vec<PackLoadResult>, String> {
+    load_enabled_packs_inner(&state)
 }
 
 #[tauri::command]

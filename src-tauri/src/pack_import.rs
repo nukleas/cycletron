@@ -628,7 +628,9 @@ pub fn commit_pack_import(
         return Err("import source is gone — start the import again".into());
     }
 
-    let packs_dir = packs::ensured_packs_root(&state);
+    let lib_root = state.library_root();
+    packs::ensure_packs_dir(&lib_root)?;
+    let packs_dir = packs::packs_root(&lib_root);
     let dest = packs_dir.join(&id);
     if dest.exists() {
         return Err(format!(
@@ -865,7 +867,9 @@ pub fn commit_pack_install(
             MAX_INSTALL_BYTES / (1024 * 1024)
         ));
     }
-    let packs_dir = packs::ensured_packs_root(&state);
+    let lib_root = state.library_root();
+    packs::ensure_packs_dir(&lib_root)?;
+    let packs_dir = packs::packs_root(&lib_root);
     let was_enabled = packs::read_enabled(&packs_dir)
         .enabled
         .iter()

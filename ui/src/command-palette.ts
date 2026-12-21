@@ -17,7 +17,7 @@
  * `requireEl()` for the guards rather than optional-chaining into a no-op.
  */
 
-import {invoke, isTauri} from './tauri.js';
+import {hasLibrary, invoke, isTauri} from './tauri.js';
 import {escapeHtml} from './html.js';
 import {fileManager} from './file-manager.js';
 import {aboutModal} from './about-modal.js';
@@ -42,7 +42,7 @@ import {logsModal} from './logs-modal.js';
 import {stage} from './stage.js';
 import {videoRender} from './show/render-video.js';
 import {errorDialog} from './dialog.js';
-import type {SampleSetStatus, UserSettings} from './types/tauri-commands.js';
+import type {SampleSetStatus, UserSettings, WorkspaceRoots} from './types/tauri-commands.js';
 
 
 interface Item {
@@ -207,6 +207,7 @@ class CommandPalette {
 const COMMANDS: Item[] = [
     {id: 'cmd.new',         title: 'New File',              section: 'Commands', hint: '⌘N',     run: () => fileManager.newFile()},
     {id: 'cmd.open',        title: 'Open File…',            section: 'Commands', hint: '⌘O',     desktopOnly: true, run: () => fileManager.openFile()},
+    {id: 'cmd.add_folder',  title: 'Add Folder…',           subtitle: 'attach a project folder to the Files sidebar', section: 'Commands', desktopOnly: true, run: () => fileExplorer.promptAddFolder()},
     {id: 'cmd.save',        title: 'Save',                  section: 'Commands', hint: '⌘S',     desktopOnly: true, run: () => fileManager.saveCurrent()},
     {id: 'cmd.save_as',     title: 'Save As…',              section: 'Commands', hint: '⌘⇧S',    desktopOnly: true, run: () => fileManager.saveAs()},
     {id: 'cmd.play_pause',  title: 'Play / Pause',          section: 'Commands', hint: '⌘↩',     run: () => requireApp().togglePlayPause()},
@@ -250,37 +251,39 @@ const COMMANDS: Item[] = [
 async function collectItems(): Promise<Item[]> {
     const out: Item[] = COMMANDS.filter((c) => isTauri || !c.desktopOnly);
 
-    if (!isTauri) return out;
-
     // Sample sets: one switch entry per downloaded set, a download entry for
     // the rest (the download UI with progress lives in Preferences).
-    try {
-        const [sets, settings] = await Promise.all([
-            invoke<SampleSetStatus[]>('list_sample_sets'),
-            invoke<UserSettings>('get_user_settings'),
-        ]);
-        const active = settings.samples?.active ?? 'cycletron';
-        for (const set of sets) {
-            if (set.ready) {
-                out.push({
-                    id: `sampleset:${set.id}`,
-                    title: `Sample Set: ${set.label}`,
-                    subtitle: set.id === active ? 'active' : 'switch — reloads the audio engine',
-                    section: 'Commands',
-                    run: () => switchSampleSet(set.id),
-                });
-            } else {
-                out.push({
-                    id: `sampleset:${set.id}`,
-                    title: `Sample Set: Download ${set.label}…`,
-                    section: 'Commands',
-                    run: () => samplesModal.open(),
-                });
+    if (isTauri) {
+        try {
+            const [sets, settings] = await Promise.all([
+                invoke<SampleSetStatus[]>('list_sample_sets'),
+                invoke<UserSettings>('get_user_settings'),
+            ]);
+            const active = settings.samples?.active ?? 'cycletron';
+            for (const set of sets) {
+                if (set.ready) {
+                    out.push({
+                        id: `sampleset:${set.id}`,
+                        title: `Sample Set: ${set.label}`,
+                        subtitle: set.id === active ? 'active' : 'switch — reloads the audio engine',
+                        section: 'Commands',
+                        run: () => switchSampleSet(set.id),
+                    });
+                } else {
+                    out.push({
+                        id: `sampleset:${set.id}`,
+                        title: `Sample Set: Download ${set.label}…`,
+                        section: 'Commands',
+                        run: () => samplesModal.open(),
+                    });
+                }
             }
+        } catch (e) {
+            console.debug('[command-palette] list_sample_sets failed:', e);
         }
-    } catch (e) {
-        console.debug('[command-palette] list_sample_sets failed:', e);
     }
+
+    if (!hasLibrary) return out;
 
     // Recent files first (most recently opened on top).
     try {
@@ -300,22 +303,30 @@ async function collectItems(): Promise<Item[]> {
         console.debug('[command-palette] get_recents failed:', e);
     }
 
-    // Library files — shallow walk so this stays fast.
+    // Workspace files across library + attached folders — shallow walk so this stays fast.
     try {
-        const root = await invoke<string>('get_library_root');
-        const found: DirEntry[] = await walkLibrary(root, 0, 3);
-        for (const entry of found) {
-            if (entry.is_dir) continue;
-            out.push({
-                id: `file:${entry.path}`,
-                title: entry.name,
-                subtitle: entry.path,
-                section: 'Files',
-                run: () => fileManager.openPath(entry.path),
-            });
+        const roots = await invoke<WorkspaceRoots>('get_workspace_roots');
+        const rootPaths = [
+            roots.library_root,
+            ...roots.folders.filter((f) => f.available).map((f) => f.path),
+        ].filter(Boolean);
+        const seen = new Set<string>();
+        for (const rootPath of rootPaths) {
+            const found: DirEntry[] = await walkLibrary(rootPath, 0, 3);
+            for (const entry of found) {
+                if (entry.is_dir || seen.has(entry.path)) continue;
+                seen.add(entry.path);
+                out.push({
+                    id: `file:${entry.path}`,
+                    title: entry.name,
+                    subtitle: entry.path,
+                    section: 'Files',
+                    run: () => fileManager.openPath(entry.path),
+                });
+            }
         }
     } catch (e) {
-        console.debug('[command-palette] library scan failed:', e);
+        console.debug('[command-palette] workspace scan failed:', e);
     }
 
     return out;

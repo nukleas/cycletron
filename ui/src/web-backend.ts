@@ -11,7 +11,7 @@
  *    packs: {id, path}[]}     built visualizer packs (`dist/index.js`), path relative to the root
  */
 
-import type {FileDoc, Frontmatter, VizPackSource} from './types/tauri-commands.js';
+import type {FileDoc, Frontmatter, VizPackSource, WorkspaceRoots} from './types/tauri-commands.js';
 
 /** The virtual root the app sees; paths under it map to `<base>library/`. */
 export const WEB_LIBRARY_ROOT = '/Library';
@@ -184,6 +184,7 @@ type Handler = (args: Record<string, any>) => Promise<unknown>;
 
 const COMMANDS: Record<string, Handler> = {
     get_library_root: async () => WEB_LIBRARY_ROOT,
+    get_workspace_roots: async (): Promise<WorkspaceRoots> => ({library_root: WEB_LIBRARY_ROOT, folders: []}),
     list_library: async ({path}) => listDir(path),
     open_file: async ({path}) => readDoc(path),
     read_song: async ({path}) => readDoc(path),

@@ -3116,6 +3116,20 @@ body.is-drop-target::after {
     background: var(--border);
     opacity: 0.6;
 }
+.file-tree-root-row {
+    color: var(--text);
+    font-weight: 600;
+}
+.file-tree-root-row .file-tree-icon {
+    color: var(--neon);
+}
+.file-tree-root-row.is-unavailable {
+    color: var(--text-muted);
+    opacity: 0.65;
+}
+.file-tree-root-row.is-unavailable .file-tree-icon {
+    color: var(--text-muted);
+}
 .file-tree-row:hover {
     background: var(--accent-subtle);
     color: var(--neon-bright);
@@ -3242,6 +3256,10 @@ body.is-drop-target::after {
     direction: rtl;
     text-align: left;
     max-width: 100%;
+}
+.files-root-label::before,
+.files-root-label::after {
+    content: '\200E';
 }
 
 /* Mobile */

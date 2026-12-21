@@ -1,9 +1,12 @@
 /**
- * Cursor-style file explorer for the user's strudel library.
+ * Multi-root file explorer for the user's Cycletron Library and attached
+ * project folders.
  *
- * Talks to the Rust `list_library` / `create_library_*` / `delete_library_path`
- * / `rename_library_path` / `reveal_in_os` commands. Filesystem mutations
- * always go through the backend so the path-traversal guard is enforced.
+ * Talks to the Rust `get_workspace_roots` / `add_workspace_folder` /
+ * `remove_workspace_folder` / `list_library` / `create_library_*` /
+ * `delete_library_path` / `rename_library_path` / `reveal_in_os` commands.
+ * Filesystem mutations always go through the backend so the path-traversal
+ * guard is enforced.
  *
  * Files are opened via the existing `fileManager` so dirty checks, session
  * tracking, and recents stay consistent with Cmd+O / Cmd+S flows.
@@ -16,6 +19,7 @@ import {confirmDialog, errorDialog, openPathDialog} from './dialog.js';
 import {basename, relativePath} from './paths.js';
 import {newShowText} from './show/show.js';
 import {currentBpm} from './bpm.js';
+import type {WorkspaceFolder, WorkspaceRoots} from './types/tauri-commands.js';
 
 interface DirEntry {
     name: string;
@@ -25,7 +29,16 @@ interface DirEntry {
     modified_ms: number | null;
 }
 
+type ContextMenuItem =
+    | {sep: true}
+    | {sep?: false; label: string; danger?: boolean; action: () => void};
+
+type RootRowSpec =
+    | {kind: 'library'; path: string; name: string; available: true}
+    | {kind: 'folder'; path: string; name: string; available: boolean};
+
 const EXPANDED_KEY = 'file-explorer-expanded';
+const KNOWN_ROOTS_KEY = 'file-explorer-known-roots';
 const COLLAPSED_KEY = 'file-explorer-collapsed';
 
 export class FileExplorer {
@@ -35,9 +48,12 @@ export class FileExplorer {
     private contextMenu: HTMLElement | null = null;
     private contextMenuCleanup: (() => void) | null = null;
 
-    private root: string = '';
+    private libraryRoot: string = '';
+    private folders: WorkspaceFolder[] = [];
     private childrenCache: Map<string, DirEntry[]> = new Map();
     private expanded: Set<string> = new Set();
+    private knownRoots: Set<string> = new Set();
+    private lastSelectedRoot: string | null = null;
     private activePath: string | null = null;
     private dirty: boolean = false;
     private recents: string[] = [];
@@ -52,6 +68,7 @@ export class FileExplorer {
         if (!this.panel || !this.treeEl) return;
 
         this.loadExpandedState();
+        this.loadKnownRoots();
         this.applyCollapsedState();
         this.bindControls();
         this.bindFileEvents();
@@ -98,34 +115,67 @@ export class FileExplorer {
 
     private async refreshRoot(): Promise<void> {
         try {
-            this.root = await invoke<string>('get_library_root');
-            this.setRootLabel(this.root);
+            const roots = await invoke<WorkspaceRoots>('get_workspace_roots');
+            this.applyRoots(roots);
             await this.refresh();
         } catch (e: any) {
-            console.warn('[file-explorer] get_library_root failed:', e);
+            console.warn('[file-explorer] get_workspace_roots failed:', e);
             this.renderError(String(e));
         }
     }
 
+    private applyRoots(roots: WorkspaceRoots): void {
+        this.libraryRoot = roots.library_root;
+        this.folders = roots.folders ?? [];
+        let changedKnown = false;
+        if (this.libraryRoot && !this.knownRoots.has(this.libraryRoot)) {
+            this.knownRoots.add(this.libraryRoot);
+            this.expanded.add(this.libraryRoot);
+            changedKnown = true;
+        }
+        for (const f of this.folders) {
+            if (f.available && !this.knownRoots.has(f.path)) {
+                this.knownRoots.add(f.path);
+                this.expanded.add(f.path);
+                changedKnown = true;
+            }
+        }
+        if (changedKnown) {
+            this.persistKnownRoots();
+        }
+        this.updateRootLabel();
+    }
+
     async refresh(): Promise<void> {
         this.childrenCache.clear();
-        await this.loadChildren(this.root);
+        if (this.libraryRoot && this.expanded.has(this.libraryRoot)) {
+            await this.loadChildren(this.libraryRoot);
+        }
+        for (const f of this.folders) {
+            if (f.available && this.expanded.has(f.path)) {
+                await this.loadChildren(f.path);
+            }
+        }
         for (const p of Array.from(this.expanded)) {
-            // Drop expansions outside the new root.
-            if (!this.isUnderRoot(p)) {
+            if (!this.isUnderAnyRoot(p)) {
                 this.expanded.delete(p);
                 continue;
             }
-            await this.loadChildren(p);
+            if (!this.isRootAvailableFor(p)) {
+                continue;
+            }
+            if (!this.childrenCache.has(p)) {
+                await this.loadChildren(p);
+            }
         }
         this.persistExpanded();
+        this.updateRootLabel();
         this.render();
     }
 
     private async loadChildren(path: string): Promise<DirEntry[]> {
-        const arg = path === this.root ? undefined : path;
         try {
-            const entries = await invoke<DirEntry[]>('list_library', {path: arg});
+            const entries = await invoke<DirEntry[]>('list_library', {path});
             this.childrenCache.set(path, entries);
             return entries;
         } catch (e: any) {
@@ -140,7 +190,7 @@ export class FileExplorer {
         // Returns an unlisten fn — we keep it implicit since the explorer
         // lives for the lifetime of the app.
         await listen('library-changed', () => {
-            void this.refresh();
+            void this.refreshRoot();
         });
     }
 
@@ -157,23 +207,108 @@ export class FileExplorer {
             this.renderRecentSection(this.treeEl);
         }
 
-        const entries = this.childrenCache.get(this.root) ?? [];
-        if (entries.length === 0) {
-            const empty = document.createElement('div');
-            empty.className = 'file-tree-empty';
-            empty.innerHTML = `
-                Library is empty.<br>
-                Create your first pattern.
-                <br>
-                <button id="fileEmptyNew">+ New File</button>
-            `;
-            this.treeEl.appendChild(empty);
-            empty.querySelector('#fileEmptyNew')?.addEventListener('click', () => {
-                void this.newFile(this.root);
+        const roots: RootRowSpec[] = [];
+        if (this.libraryRoot) {
+            roots.push({
+                kind: 'library',
+                path: this.libraryRoot,
+                name: 'Cycletron Library',
+                available: true,
             });
-            return;
         }
-        this.renderInto(this.treeEl, entries, 0);
+        for (const f of this.folders) {
+            roots.push({
+                kind: 'folder',
+                path: f.path,
+                name: f.name,
+                available: f.available,
+            });
+        }
+
+        for (const spec of roots) {
+            const rootRow = this.makeRootRow(spec);
+            this.treeEl.appendChild(rootRow);
+            if (spec.available && this.expanded.has(spec.path)) {
+                const entries = this.childrenCache.get(spec.path) ?? [];
+                if (entries.length === 0 && spec.kind === 'library') {
+                    const empty = document.createElement('div');
+                    empty.className = 'file-tree-empty';
+                    const text = document.createTextNode('Library is empty.');
+                    empty.appendChild(text);
+                    if (isTauri) {
+                        empty.appendChild(document.createElement('br'));
+                        empty.appendChild(document.createTextNode('Create your first pattern.'));
+                        empty.appendChild(document.createElement('br'));
+                        const btn = document.createElement('button');
+                        btn.id = 'fileEmptyNew';
+                        btn.type = 'button';
+                        btn.textContent = '+ New File';
+                        btn.addEventListener('click', () => {
+                            void this.newFile(this.libraryRoot);
+                        });
+                        empty.appendChild(btn);
+                    }
+                    this.treeEl.appendChild(empty);
+                } else {
+                    this.renderInto(this.treeEl, entries, 1);
+                }
+            }
+        }
+    }
+
+    private makeRootRow(spec: RootRowSpec): HTMLElement {
+        const row = document.createElement('div');
+        row.className = 'file-tree-row is-dir file-tree-root-row';
+        if (!spec.available) row.classList.add('is-unavailable');
+        row.dataset.path = spec.path;
+        row.dataset.isDir = '1';
+        row.dataset.isRoot = '1';
+        row.style.paddingLeft = '8px';
+        row.setAttribute(
+            'data-tooltip',
+            spec.available ? spec.path : `${spec.path} — Folder not found on disk`,
+        );
+        row.setAttribute('role', 'treeitem');
+        row.setAttribute('aria-level', '1');
+
+        const isExpanded = spec.available && this.expanded.has(spec.path);
+        row.setAttribute('aria-expanded', String(isExpanded));
+        if (isExpanded) row.classList.add('expanded');
+        row.setAttribute('aria-selected', 'false');
+
+        const chevron = document.createElement('span');
+        chevron.className = 'chevron';
+        chevron.setAttribute('aria-hidden', 'true');
+        chevron.textContent = '▸';
+        row.appendChild(chevron);
+
+        const icon = document.createElement('span');
+        icon.className = 'file-tree-icon';
+        icon.setAttribute('aria-hidden', 'true');
+        icon.innerHTML = folderSvg();
+        row.appendChild(icon);
+
+        const name = document.createElement('span');
+        name.className = 'file-tree-name';
+        name.textContent = spec.available ? spec.name : `${spec.name} (unavailable)`;
+        row.appendChild(name);
+
+        row.addEventListener('click', () => {
+            if (!spec.available) {
+                void this.refreshRoot();
+                return;
+            }
+            this.lastSelectedRoot = spec.path;
+            void this.toggleExpand(spec.path);
+        });
+        row.addEventListener('contextmenu', (e) => {
+            if (!isTauri) return;
+            e.preventDefault();
+            this.lastSelectedRoot = spec.available ? spec.path : this.lastSelectedRoot;
+            this.showRootContextMenu(spec, e.clientX, e.clientY);
+        });
+
+        return row;
     }
 
     private renderRecentSection(parent: HTMLElement): void {
@@ -213,6 +348,7 @@ export class FileExplorer {
             const row = document.createElement('div');
             row.className = 'file-tree-row is-file file-tree-recent-row';
             row.dataset.path = path;
+            row.dataset.isDir = '0';
             row.style.paddingLeft = '28px';
             row.setAttribute('data-tooltip', path);
             row.setAttribute('role', 'treeitem');
@@ -294,11 +430,14 @@ export class FileExplorer {
         row.appendChild(name);
 
         row.addEventListener('click', () => {
+            this.lastSelectedRoot = this.owningRootOf(entry.path) ?? this.lastSelectedRoot;
             void this.onRowClick(entry);
         });
         row.addEventListener('contextmenu', (e) => {
+            if (!isTauri) return;
             e.preventDefault();
-            this.showContextMenu(entry, e.clientX, e.clientY);
+            this.lastSelectedRoot = this.owningRootOf(entry.path) ?? this.lastSelectedRoot;
+            this.showEntryContextMenu(entry, e.clientX, e.clientY);
         });
 
         return row;
@@ -339,10 +478,28 @@ export class FileExplorer {
     }
 
     // ------------------------------------------------------------------
-    // CRUD
+    // CRUD & Multi-Root Management
     // ------------------------------------------------------------------
 
+    private async ensureExpandedAndLoaded(dir: string): Promise<void> {
+        const owner = this.owningRootOf(dir);
+        if (owner && !this.expanded.has(owner)) {
+            this.expanded.add(owner);
+            if (!this.childrenCache.has(owner)) {
+                await this.loadChildren(owner);
+            }
+        }
+        if (!this.expanded.has(dir)) {
+            this.expanded.add(dir);
+            if (!this.childrenCache.has(dir)) {
+                await this.loadChildren(dir);
+            }
+        }
+    }
+
     private async newFile(parentDir: string): Promise<void> {
+        if (!parentDir) return;
+        await this.ensureExpandedAndLoaded(parentDir);
         const name = await this.promptInline(parentDir, 'untitled.strudel');
         if (!name) return;
         const path = join(parentDir, withFileExt(name));
@@ -361,6 +518,8 @@ export class FileExplorer {
     }
 
     private async newFolder(parentDir: string): Promise<void> {
+        if (!parentDir) return;
+        await this.ensureExpandedAndLoaded(parentDir);
         const name = await this.promptInline(parentDir, 'new-folder');
         if (!name) return;
         const path = join(parentDir, name);
@@ -375,9 +534,9 @@ export class FileExplorer {
     }
 
     private async renameEntry(entry: DirEntry): Promise<void> {
-        const newName = await this.promptInline(parentDirOf(entry.path), entry.name, entry.name);
-        if (!newName || newName === entry.name) return;
         const parent = parentDirOf(entry.path);
+        const newName = await this.promptInline(parent, entry.name, entry.name);
+        if (!newName || newName === entry.name) return;
         const target = join(parent, entry.is_dir || extOf(newName) === extOf(entry.name) ? newName : withFileExt(newName));
         try {
             await invoke('rename_library_path', {from: entry.path, to: target});
@@ -385,7 +544,7 @@ export class FileExplorer {
             const next = new Set<string>();
             for (const p of this.expanded) {
                 if (p === entry.path) next.add(target);
-                else if (p.startsWith(entry.path + '/')) next.add(target + p.slice(entry.path.length));
+                else if (isSameOrWithin(entry.path, p)) next.add(target + p.slice(entry.path.length));
                 else next.add(p);
             }
             this.expanded = next;
@@ -411,33 +570,114 @@ export class FileExplorer {
         }
     }
 
-    private async revealEntry(entry: DirEntry): Promise<void> {
+    private async revealPath(path: string): Promise<void> {
         try {
-            await invoke('reveal_in_os', {path: entry.path});
+            await invoke('reveal_in_os', {path});
         } catch (e: any) {
             await errorDialog(`Could not reveal:\n${e}`);
         }
     }
 
-    private async changeRoot(): Promise<void> {
+    /** Prompt the user to pick an existing directory and attach it to Files. */
+    async promptAddFolder(): Promise<void> {
         const path = await openPathDialog({
             directory: true,
-            defaultPath: this.root,
+            title: 'Add Folder to Files',
         });
         if (!path) return;
-        await this.setLibraryRoot(path);
+        await this.addFolderPath(path);
+    }
+
+    /** Attach `path` as a workspace folder, expand it, and scroll it into view. */
+    async addFolderPath(path: string): Promise<boolean> {
+        try {
+            const before = new Set(this.folders.map((f) => f.path));
+            const roots = await invoke<WorkspaceRoots>('add_workspace_folder', {path});
+            const added = roots.folders.find((f) => !before.has(f.path))?.path
+                ?? roots.folders.find((f) => pathsEqual(f.path, path))?.path
+                ?? (pathsEqual(roots.library_root, path) ? roots.library_root : path);
+            this.expandPanel();
+            this.knownRoots.add(added);
+            this.persistKnownRoots();
+            this.expanded.add(added);
+            this.lastSelectedRoot = added;
+            this.applyRoots(roots);
+            await this.refresh();
+            this.treeEl?.querySelector<HTMLElement>(`.file-tree-root-row[data-path="${cssEscape(added)}"]`)
+                ?.scrollIntoView({block: 'nearest'});
+            return true;
+        } catch (e: any) {
+            await errorDialog(`Could not add folder:\n${e}`);
+            return false;
+        }
+    }
+
+    /** Detach `path` from the workspace list without deleting anything on disk. */
+    async removeFolder(path: string): Promise<void> {
+        try {
+            const roots = await invoke<WorkspaceRoots>('remove_workspace_folder', {path});
+            for (const p of Array.from(this.expanded)) {
+                if (isSameOrWithin(path, p)) {
+                    this.expanded.delete(p);
+                }
+            }
+            this.knownRoots.delete(path);
+            this.persistKnownRoots();
+            if (this.lastSelectedRoot && isSameOrWithin(path, this.lastSelectedRoot)) {
+                this.lastSelectedRoot = null;
+            }
+            this.applyRoots(roots);
+            await this.refresh();
+        } catch (e: any) {
+            await errorDialog(`Could not remove folder:\n${e}`);
+        }
     }
 
     /**
-     * Persist a new library root and refresh the tree — the one write path
-     * for every surface that changes the root (tree header, Preferences,
-     * Welcome), so none can leave the Files panel pointing at the old
-     * directory. Returns false when the backend rejected the change.
+     * Pick a new Cycletron Library folder and ask whether to copy built-in
+     * demo songs and shows into it — shared by Preferences and Welcome so
+     * demo opt-in lives in one place.
      */
-    async setLibraryRoot(path: string): Promise<boolean> {
+    async chooseAndSetLibraryRoot(currentRoot?: string): Promise<string | null> {
+        const path = await openPathDialog({
+            directory: true,
+            defaultPath: currentRoot || this.libraryRoot || undefined,
+            title: 'Choose Cycletron Library Folder',
+        });
+        if (!path) return null;
+        const seedDemos = await confirmDialog(
+            'Copy Cycletron\'s built-in demo songs and shows into this folder?\n\nChoose "Keep Clean" to use the folder as-is without adding demo files.',
+            {
+                title: 'Cycletron Library',
+                okLabel: 'Copy Demos',
+                cancelLabel: 'Keep Clean',
+                kind: 'info',
+            },
+        );
+        const ok = await this.setLibraryRoot(path, seedDemos);
+        return ok ? (this.libraryRoot || path) : null;
+    }
+
+    /**
+     * Persist a new Cycletron Library root and refresh the tree — the one write
+     * path for every surface that changes the primary library root.
+     */
+    async setLibraryRoot(path: string, seedDemos: boolean = false): Promise<boolean> {
         try {
-            await invoke('set_library_root', {path});
-            this.expanded.clear();
+            const prevLib = this.libraryRoot;
+            const resolved = await invoke<string>('set_library_root', {path, seedDemos});
+            for (const p of Array.from(this.expanded)) {
+                if (prevLib && isSameOrWithin(prevLib, p) && !this.folders.some((f) => isSameOrWithin(f.path, p))) {
+                    this.expanded.delete(p);
+                }
+            }
+            if (prevLib) this.knownRoots.delete(prevLib);
+            if (resolved) {
+                this.knownRoots.add(resolved);
+                this.expanded.add(resolved);
+                this.lastSelectedRoot = resolved;
+            }
+            this.persistKnownRoots();
             this.persistExpanded();
             await this.refreshRoot();
             return true;
@@ -448,7 +688,7 @@ export class FileExplorer {
     }
 
     // ------------------------------------------------------------------
-    // Inline prompt (rename / new) — replaces a row's label with an input
+    // Inline prompt (rename / new) — inserts an input row under `parentDir`
     // ------------------------------------------------------------------
 
     private promptInline(
@@ -457,18 +697,18 @@ export class FileExplorer {
         initial: string = '',
     ): Promise<string | null> {
         return new Promise(resolve => {
-            // Expand parent so the inline row is visible.
-            if (parentDir !== this.root) this.expanded.add(parentDir);
+            this.expanded.add(parentDir);
             this.render();
 
-            // Walk DOM to find the parent row's position (or root container).
             const tree = this.treeEl;
             if (!tree) return resolve(null);
 
+            const owner = this.owningRootOf(parentDir) ?? this.libraryRoot;
+            const depth = 1 + depthFromRoot(parentDir, owner);
+
             const row = document.createElement('div');
             row.className = 'file-tree-row is-file';
-            const depth = depthFromRoot(parentDir, this.root);
-            row.style.paddingLeft = `${8 + (depth + 1) * 12}px`;
+            row.style.paddingLeft = `${8 + depth * 12}px`;
 
             const chevron = document.createElement('span');
             chevron.className = 'chevron';
@@ -487,22 +727,20 @@ export class FileExplorer {
             input.placeholder = placeholder;
             row.appendChild(input);
 
-            // Insert after the parent row if any, else at top.
-            if (parentDir === this.root) {
-                tree.insertBefore(row, tree.firstChild);
+            const parentRow = tree.querySelector<HTMLElement>(`.file-tree-row[data-path="${cssEscape(parentDir)}"]`);
+            if (parentRow && parentRow.parentElement === tree) {
+                parentRow.insertAdjacentElement('afterend', row);
             } else {
-                const parentRow = tree.querySelector<HTMLElement>(`[data-path="${cssEscape(parentDir)}"]`);
-                if (parentRow && parentRow.parentElement === tree) {
-                    parentRow.insertAdjacentElement('afterend', row);
-                } else {
-                    tree.appendChild(row);
-                }
+                tree.appendChild(row);
             }
 
             input.focus();
             input.select();
 
+            let settled = false;
             const commit = (val: string | null) => {
+                if (settled) return;
+                settled = true;
                 row.remove();
                 resolve(val);
             };
@@ -523,29 +761,63 @@ export class FileExplorer {
     // Context menu
     // ------------------------------------------------------------------
 
-    private showContextMenu(entry: DirEntry, x: number, y: number): void {
-        if (!this.contextMenu) return;
-        this.hideContextMenu();
-        const menu = this.contextMenu;
+    private revealLabel(): string {
         const isMac = /Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAgent);
         const isWin = /Win/i.test(navigator.platform || navigator.userAgent);
-        const revealLabel = isMac ? 'Reveal in Finder' : isWin ? 'Show in Explorer' : 'Show in File Manager';
-        const items: Array<{label: string; danger?: boolean; sep?: boolean; action: () => void}> = [];
+        return isMac ? 'Reveal in Finder' : isWin ? 'Show in Explorer' : 'Show in File Manager';
+    }
+
+    private showRootContextMenu(spec: RootRowSpec, x: number, y: number): void {
+        const reveal = this.revealLabel();
+        const items: ContextMenuItem[] = [];
+        if (spec.kind === 'library') {
+            items.push({label: 'New File',   action: () => void this.newFile(spec.path)});
+            items.push({label: 'New Folder', action: () => void this.newFolder(spec.path)});
+            items.push({label: 'Add Folder…', action: () => void this.promptAddFolder()});
+            items.push({sep: true});
+            items.push({label: reveal,       action: () => void this.revealPath(spec.path)});
+        } else {
+            if (spec.available) {
+                items.push({label: 'New File',   action: () => void this.newFile(spec.path)});
+                items.push({label: 'New Folder', action: () => void this.newFolder(spec.path)});
+                items.push({label: reveal,       action: () => void this.revealPath(spec.path)});
+                items.push({sep: true});
+            }
+            items.push({label: 'Remove from List', action: () => void this.removeFolder(spec.path)});
+        }
+        this.openContextMenu(items, x, y);
+    }
+
+    private showEntryContextMenu(entry: DirEntry, x: number, y: number): void {
+        const reveal = this.revealLabel();
+        const items: ContextMenuItem[] = [];
         if (!entry.is_dir) {
             items.push({label: 'Open', action: () => void this.openFileEntry(entry.path)});
         } else {
             items.push({label: 'New File',   action: () => void this.newFile(entry.path)});
             items.push({label: 'New Folder', action: () => void this.newFolder(entry.path)});
         }
-        items.push({label: 'Rename',       action: () => void this.renameEntry(entry)});
-        items.push({label: revealLabel,    action: () => void this.revealEntry(entry)});
+        items.push({label: 'Rename', action: () => void this.renameEntry(entry)});
+        items.push({label: reveal,   action: () => void this.revealPath(entry.path)});
+        items.push({sep: true});
         items.push({label: 'Delete', danger: true, action: () => void this.deleteEntry(entry)});
+        this.openContextMenu(items, x, y);
+    }
+
+    private openContextMenu(items: ContextMenuItem[], x: number, y: number): void {
+        if (!this.contextMenu) return;
+        this.hideContextMenu();
+        const menu = this.contextMenu;
 
         const prevFocus =
             document.activeElement instanceof HTMLElement ? document.activeElement : null;
         menu.replaceChildren();
         const buttons: HTMLButtonElement[] = [];
         for (const item of items) {
+            if (item.sep) {
+                menu.appendChild(document.createElement('hr'));
+                continue;
+            }
             const btn = document.createElement('button');
             btn.type = 'button';
             btn.setAttribute('role', 'menuitem');
@@ -634,6 +906,19 @@ export class FileExplorer {
         } catch { /* ignore */ }
     }
 
+    private loadKnownRoots(): void {
+        try {
+            const raw = localStorage.getItem(KNOWN_ROOTS_KEY);
+            if (raw) this.knownRoots = new Set(JSON.parse(raw));
+        } catch { /* ignore */ }
+    }
+
+    private persistKnownRoots(): void {
+        try {
+            localStorage.setItem(KNOWN_ROOTS_KEY, JSON.stringify([...this.knownRoots]));
+        } catch { /* ignore */ }
+    }
+
     private applyCollapsedState(): void {
         if (!this.panel) return;
         const collapsed = localStorage.getItem(COLLAPSED_KEY) === '1';
@@ -641,42 +926,91 @@ export class FileExplorer {
         document.getElementById('filesToggle')?.setAttribute('aria-expanded', String(!collapsed));
     }
 
-    /** Toggle the panel and persist the state — the one implementation
-     *  behind the collapse arrow and the command palette. */
-    /** Expand the folders down to `path` and scroll its row into view. */
+    /** Expand the owning root and ancestor folders down to `path`, then scroll into view. */
     async reveal(path: string): Promise<void> {
+        const owner = this.owningRootOf(path);
+        if (!owner || !this.isRootAvailableFor(owner)) return;
+        const ancestors: string[] = [owner];
         let dir = parentDirOf(path);
-        const ancestors: string[] = [];
-        while (dir && this.isUnderRoot(dir) && dir !== this.root) {
-            ancestors.unshift(dir);
-            dir = parentDirOf(dir);
+        const subDirs: string[] = [];
+        while (dir && isSameOrWithin(owner, dir) && !pathsEqual(dir, owner)) {
+            subDirs.unshift(dir);
+            const next = parentDirOf(dir);
+            if (next === dir) break;
+            dir = next;
         }
+        ancestors.push(...subDirs);
         for (const a of ancestors) {
             this.expanded.add(a);
             await this.loadChildren(a);
         }
         this.persistExpanded();
         this.render();
-        this.treeEl?.querySelector<HTMLElement>(`.file-tree-row[data-path="${CSS.escape(path)}"]`)
+        this.treeEl?.querySelector<HTMLElement>(`.file-tree-row[data-path="${cssEscape(path)}"]`)
             ?.scrollIntoView({block: 'center'});
     }
 
+    /** Toggle the panel and persist the state — shared by the collapse arrow and command palette. */
     toggleCollapsed(): void {
         if (!this.panel) return;
         const collapsed = !this.panel.classList.contains('collapsed');
         this.panel.classList.toggle('collapsed', collapsed);
         document.getElementById('filesToggle')?.setAttribute('aria-expanded', String(!collapsed));
-        localStorage.setItem(COLLAPSED_KEY, collapsed ? '1' : '0');
+        try {
+            localStorage.setItem(COLLAPSED_KEY, collapsed ? '1' : '0');
+        } catch { /* ignore */ }
     }
 
-    private setRootLabel(path: string): void {
+    /** Open the Files panel if it is currently collapsed. */
+    expandPanel(): void {
+        if (!this.panel || !this.panel.classList.contains('collapsed')) return;
+        this.panel.classList.remove('collapsed');
+        document.getElementById('filesToggle')?.setAttribute('aria-expanded', 'true');
+        try {
+            localStorage.setItem(COLLAPSED_KEY, '0');
+        } catch { /* ignore */ }
+    }
+
+    private updateRootLabel(): void {
         if (!this.rootLabel) return;
-        this.rootLabel.textContent = path;
-        this.rootLabel.setAttribute('data-tooltip', path);
+        const activeOwner = this.activePath ? this.owningRootOf(this.activePath) : null;
+        let label: string;
+        if (activeOwner) {
+            label = activeOwner;
+        } else if (this.folders.length === 0) {
+            label = this.libraryRoot;
+        } else {
+            label = `${this.libraryRoot} (+${this.folders.length})`;
+        }
+        const tooltip = this.folders.length === 0
+            ? this.libraryRoot
+            : [
+                this.libraryRoot,
+                ...this.folders.map((f) => f.available ? f.path : `${f.path} (unavailable)`),
+            ].filter(Boolean).join('\n');
+        this.rootLabel.textContent = label;
+        this.rootLabel.setAttribute('data-tooltip', tooltip);
     }
 
-    private isUnderRoot(path: string): boolean {
-        return path === this.root || path.startsWith(this.root + '/') || path.startsWith(this.root + '\\');
+    /** Longest workspace root (`libraryRoot` or an attached folder) containing `path`. */
+    private owningRootOf(path: string): string | null {
+        const candidates = [
+            ...(this.libraryRoot ? [this.libraryRoot] : []),
+            ...this.folders.map((f) => f.path),
+        ];
+        return resolveOwningRoot(path, candidates);
+    }
+
+    private isUnderAnyRoot(path: string): boolean {
+        return this.owningRootOf(path) !== null;
+    }
+
+    private isRootAvailableFor(path: string): boolean {
+        const owner = this.owningRootOf(path);
+        if (!owner) return false;
+        if (this.libraryRoot && pathsEqual(owner, this.libraryRoot)) return true;
+        const folder = this.folders.find((f) => pathsEqual(f.path, owner));
+        return folder ? folder.available : false;
     }
 
     // ------------------------------------------------------------------
@@ -687,24 +1021,40 @@ export class FileExplorer {
         document.getElementById('filesToggle')?.addEventListener('click', () => this.toggleCollapsed());
         document.getElementById('filesNewFile')?.addEventListener('click', () => void this.newFile(this.activeDir()));
         document.getElementById('filesNewFolder')?.addEventListener('click', () => void this.newFolder(this.activeDir()));
-        document.getElementById('filesRefresh')?.addEventListener('click', () => void this.refresh());
-        document.getElementById('filesChangeRoot')?.addEventListener('click', () => void this.changeRoot());
+        document.getElementById('filesRefresh')?.addEventListener('click', () => void this.refreshRoot());
+        document.getElementById('filesAddFolder')?.addEventListener('click', () => void this.promptAddFolder());
     }
 
-    /** Pick where new things should land — the active file's folder when
-     *  open, else the library root. */
+    /**
+     * Pick where new files/folders from the toolbar should land:
+     * the open file's parent directory when under any available root, else the
+     * focused or first expanded available root, falling back to `libraryRoot`.
+     */
     private activeDir(): string {
-        if (this.activePath && this.isUnderRoot(this.activePath)) {
+        if (this.activePath && this.isRootAvailableFor(this.activePath)) {
             return parentDirOf(this.activePath);
         }
-        return this.root;
+        if (this.lastSelectedRoot && this.isRootAvailableFor(this.lastSelectedRoot)) {
+            return this.lastSelectedRoot;
+        }
+        const availableRoots = [
+            ...(this.libraryRoot ? [this.libraryRoot] : []),
+            ...this.folders.filter((f) => f.available).map((f) => f.path),
+        ];
+        const firstExpanded = availableRoots.find((r) => this.expanded.has(r));
+        return firstExpanded ?? this.libraryRoot;
     }
 
     private bindFileEvents(): void {
         document.addEventListener('file:changed', ((e: CustomEvent) => {
             this.activePath = e.detail?.path ?? null;
             this.dirty = !!e.detail?.dirty;
+            if (this.activePath) {
+                const owner = this.owningRootOf(this.activePath);
+                if (owner) this.lastSelectedRoot = owner;
+            }
             this.updateActiveHighlight();
+            this.updateRootLabel();
         }) as EventListener);
     }
 
@@ -715,10 +1065,14 @@ export class FileExplorer {
             r.classList.remove('active', 'dirty');
             if (r.dataset.path === this.activePath && r.dataset.isDir === '0') {
                 r.classList.add('active');
-                if (this.dirty) r.classList.add('dirty');
+                if (this.dirty) rowMarkDirty(r);
             }
         });
     }
+}
+
+function rowMarkDirty(row: HTMLElement): void {
+    row.classList.add('dirty');
 }
 
 // ------------------------------------------------------------------
@@ -732,14 +1086,50 @@ function cssEscape(s: string): string {
     return s.replace(/["\\]/g, '\\$&');
 }
 
+function trimTrailingSep(p: string): string {
+    if (p === '/' || p === '\\' || /^[A-Za-z]:[\\/]$/.test(p)) return p;
+    return p.replace(/[\\/]+$/, '');
+}
+
+export function pathsEqual(a: string, b: string): boolean {
+    return trimTrailingSep(a) === trimTrailingSep(b);
+}
+
+export function isSameOrWithin(root: string, candidate: string): boolean {
+    if (!root || !candidate) return false;
+    const r = trimTrailingSep(root);
+    const c = trimTrailingSep(candidate);
+    if (c === r) return true;
+    if (r.endsWith('/') || r.endsWith('\\')) return c.startsWith(r);
+    return c.startsWith(r + '/') || c.startsWith(r + '\\');
+}
+
+export function resolveOwningRoot(path: string, roots: readonly string[]): string | null {
+    if (!path) return null;
+    let best: string | null = null;
+    for (const root of roots) {
+        if (isSameOrWithin(root, path)) {
+            const normLen = trimTrailingSep(root).length;
+            if (!best || normLen > trimTrailingSep(best).length) {
+                best = root;
+            }
+        }
+    }
+    return best;
+}
+
 function join(parent: string, name: string): string {
     const sep = parent.includes('\\') && !parent.includes('/') ? '\\' : '/';
     return parent.endsWith(sep) ? `${parent}${name}` : `${parent}${sep}${name}`;
 }
 
-function parentDirOf(path: string): string {
-    const idx = Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\'));
-    return idx >= 0 ? path.slice(0, idx) : path;
+export function parentDirOf(path: string): string {
+    const clean = trimTrailingSep(path);
+    const idx = Math.max(clean.lastIndexOf('/'), clean.lastIndexOf('\\'));
+    if (idx < 0) return clean;
+    if (idx === 0) return clean[0];
+    if (idx === 2 && /^[A-Za-z]:/.test(clean)) return clean.slice(0, 3);
+    return clean.slice(0, idx);
 }
 
 /** The extension, lowercased: `toml` for `a.show.toml`, '' for none. */
@@ -752,9 +1142,11 @@ function withFileExt(name: string): string {
     return /\.(strudel|js)$/i.test(name) || isShowPath(name) ? name : `${name}.strudel`;
 }
 
-function depthFromRoot(path: string, root: string): number {
-    if (!root || path === root) return 0;
-    const rel = path.startsWith(root) ? path.slice(root.length) : path;
+export function depthFromRoot(path: string, root: string): number {
+    if (!root || pathsEqual(path, root)) return 0;
+    const r = trimTrailingSep(root);
+    const p = trimTrailingSep(path);
+    const rel = p.startsWith(r) ? p.slice(r.length) : p;
     return rel.split(/[\\/]/).filter(Boolean).length;
 }
 

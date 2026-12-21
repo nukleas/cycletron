@@ -366,3 +366,16 @@ export interface VizPackSource {
     path: string;
     source: string;
 }
+
+/** Mirror of Rust `WorkspaceFolder`: an extra project folder attached to the Files panel. */
+export interface WorkspaceFolder {
+    path: string;
+    name: string;
+    available: boolean;
+}
+
+/** Mirror of Rust `WorkspaceRoots`: the primary Cycletron Library plus attached folders. */
+export interface WorkspaceRoots {
+    library_root: string;
+    folders: WorkspaceFolder[];
+}
