@@ -693,6 +693,50 @@ pub fn refresh_bank_names(app: &tauri::AppHandle) {
     *state.sample_paths.lock() = paths;
 }
 
+/// Resolve the sample-set manifests for `active_set_id` (plus `pack_banks`),
+/// falling back to the bundled `cycletron` set when `active_set_id` is unknown
+/// or not yet downloaded on disk. Returns `(effective_set_id, SampleSetPaths)`.
+pub fn paths_for_active_or_bundled(
+    app: &tauri::AppHandle,
+    active_set_id: &str,
+    pack_banks: Vec<PathBuf>,
+) -> Result<(String, SampleSetPaths), String> {
+    if active_set_id != BUNDLED_SET_ID {
+        match manifest_paths(app, active_set_id) {
+            Ok(mut manifests) if manifests.iter().all(|m| m.is_file()) => {
+                manifests.extend(pack_banks);
+                return Ok((
+                    active_set_id.to_string(),
+                    SampleSetPaths::Strudel { manifests },
+                ));
+            }
+            Ok(_) => {
+                tracing::warn!(
+                    target: "cycletron::samples",
+                    set = active_set_id,
+                    "active sample set is not downloaded; falling back to bundled set"
+                );
+            }
+            Err(e) => {
+                tracing::warn!(
+                    target: "cycletron::samples",
+                    set = active_set_id,
+                    error = %e,
+                    "unknown active sample set; falling back to bundled set"
+                );
+            }
+        }
+    }
+    let manifest = crate::cli::bundled_manifest(app.package_info())?;
+    Ok((
+        BUNDLED_SET_ID.to_string(),
+        SampleSetPaths::Cycletron {
+            manifest,
+            packs: pack_banks,
+        },
+    ))
+}
+
 /// Resolve the sample-set manifests offline renders resolve sounds from —
 /// the same set live playback loads, enabled packs' banks included, so the
 /// two cannot drift apart.

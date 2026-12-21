@@ -11,6 +11,7 @@
 import type {PadAssignment} from './types/tauri-commands.js';
 import type {NativeMidiEvent} from './midi-input.js';
 import {midiCapture} from './midi-capture.js';
+import {midiMonitor} from './midi-monitor.js';
 
 /** Canonical action list — also drives the Preferences pad table. */
 export const PAD_ACTIONS: ReadonlyArray<{id: string; label: string; hint: string}> = [
@@ -27,10 +28,12 @@ export const PAD_ACTIONS: ReadonlyArray<{id: string; label: string; hint: string
     {id: 'resyncLink', label: 'Re-sync Link bar', hint: 'Snap phase onto the next Ableton Link downbeat'},
 ];
 
-class MidiPads {
+export class MidiPads {
     private assignments: PadAssignment[] = [];
     private learningAction: string | null = null;
     private captureInstrument = 'gm_piano';
+    /** Last seen CC value per `(channel, ccNumber)` for rising-edge (< 64 -> >= 64) detection. */
+    private ccValues = new Map<number, number>();
 
     /** Fired after a successful learn so the UI can refresh + persist. */
     onLearned: ((assignments: PadAssignment[]) => void) | null = null;
@@ -75,9 +78,15 @@ class MidiPads {
      * (learned or matched a pad), so the caller can skip monitor/capture for it.
      */
     handle(evt: NativeMidiEvent): boolean {
-        // Learn mode: bind the next note-on / CC to the pending action.
+        // Never swallow `note_off`, even during Pad Learn, so any note already
+        // sounding in `midiMonitor` or held in `midiCapture` can close cleanly.
+        if (evt.event_type === 'note_off') return false;
+
+        const ccRising = evt.event_type === 'cc' ? this.recordCcAndCheckRisingEdge(evt) : false;
+
+        // Learn mode: bind the next note-on or rising-edge CC to the pending action.
         if (this.learningAction) {
-            if (evt.event_type === 'note_off') return true; // swallow, keep waiting
+            if (evt.event_type === 'cc' && !ccRising) return false;
             const kind: 'cc' | 'note' = evt.event_type === 'cc' ? 'cc' : 'note';
             const action = this.learningAction;
             this.learningAction = null;
@@ -90,10 +99,9 @@ class MidiPads {
             return true;
         }
 
-        // Match mode: only note-on and CC fire actions (note-off is ignored).
-        if (evt.event_type === 'note_off') return false;
+        // Match mode: note-on and rising-edge CC fire actions.
         for (const a of this.assignments) {
-            if (this.matches(a, evt)) {
+            if (this.matches(a, evt, ccRising)) {
                 this.dispatch(a.action);
                 return true;
             }
@@ -101,9 +109,17 @@ class MidiPads {
         return false;
     }
 
-    private matches(a: PadAssignment, evt: NativeMidiEvent): boolean {
+    /** Record the latest CC value for `(channel, note)` and return true iff it crossed 64 upward. */
+    private recordCcAndCheckRisingEdge(evt: NativeMidiEvent): boolean {
+        const key = ((evt.channel & 0xff) << 8) | (evt.note & 0xff);
+        const prev = this.ccValues.get(key) ?? 0;
+        this.ccValues.set(key, evt.velocity);
+        return prev < 64 && evt.velocity >= 64;
+    }
+
+    private matches(a: PadAssignment, evt: NativeMidiEvent, ccRising: boolean): boolean {
         if (a.trigger.kind === 'cc') {
-            return evt.event_type === 'cc' && evt.note === a.trigger.value;
+            return evt.event_type === 'cc' && ccRising && evt.note === a.trigger.value;
         }
         return evt.event_type === 'note_on' && evt.note === a.trigger.value;
     }
@@ -119,9 +135,11 @@ class MidiPads {
                 app.stop?.();
                 break;
             case 'hush':
-                app.audioManager?.sendHush?.();
+                app.audioManager?.sendFlushPending?.();
                 break;
             case 'panic':
+                midiMonitor.allNotesOff();
+                app.audioManager?.sendPanic?.();
                 try { app.processor?.panic?.(); } catch { /* engine not ready */ }
                 break;
             case 'evaluate': {

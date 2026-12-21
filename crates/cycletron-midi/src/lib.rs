@@ -10,13 +10,21 @@
 
 pub mod index;
 
+use std::collections::{BTreeMap, VecDeque};
+
 use midi_to_strudel::{
     InstrumentMode, MidiData, OutputFormatter, SectionNamingStrategy, TrackBuilder,
     drums::{DrumBank, is_drum_track_name},
-    midi::{NoteEvent, suggest_notes_per_bar},
+    midi::{NoteEvent, TrackInfo, suggest_notes_per_bar},
     track::ChannelMask,
 };
+use midly::{Fps, MetaMessage, MidiMessage, Smf, Timing, TrackEventKind};
 use serde::Serialize;
+
+/// Upper bound on bars converted when `ImportOptions::bar_limit == 0`,
+/// preventing pathological delta-ticks from exhausting memory.
+pub const MAX_DEFAULT_BARS: usize = 2048;
+const MAX_EXPLICIT_BARS: usize = 16_384;
 
 // ---------------------------------------------------------------------------
 // Options
@@ -236,7 +244,7 @@ pub struct MidiMetadata {
 
 /// Convert MIDI bytes into strudel code + detected tempo.
 pub fn convert_bytes(data: &[u8], opts: &ImportOptions) -> anyhow::Result<ImportResult> {
-    let mut midi = MidiData::from_bytes(data)?;
+    let mut midi = parse_validated_midi(data)?;
     let bpm = midi.bpm;
 
     let cleanup = if opts.cleanup.is_active() {
@@ -254,25 +262,32 @@ pub fn convert_bytes(data: &[u8], opts: &ImportOptions) -> anyhow::Result<Import
             .unwrap_or(opts.notes_per_bar)
     } else {
         opts.notes_per_bar
-    };
+    }
+    .clamp(1, 512);
 
-    // Optional channel filter — applied before the (expensive) track build.
-    // `included_channels` is a positive set: keep tracks whose channel is in
-    // the set, plus any track that has no channel (rare, but safe to keep).
+    // Optional channel filter — applied after splitting multi-channel MTrks.
+    // An explicit empty list (`Some([])`) errors rather than keeping everything.
     let filtered_info: Box<[_]> = match opts.included_channels.as_deref() {
-        Some(allowed) if !allowed.is_empty() => midi
+        Some([]) => anyhow::bail!("no channels selected"),
+        Some(allowed) => midi
             .track_info
             .into_vec()
             .into_iter()
             .filter(|t| t.channel.is_none_or(|c| allowed.contains(&c)))
             .collect(),
-        _ => midi.track_info,
+        None => midi.track_info,
+    };
+
+    let bar_limit = if opts.bar_limit == 0 {
+        MAX_DEFAULT_BARS
+    } else {
+        opts.bar_limit.min(MAX_EXPLICIT_BARS)
     };
 
     let builder = TrackBuilder::new(
         midi.cycle_len,
         midi.cycle_ticks,
-        opts.bar_limit,
+        bar_limit,
         notes_per_bar,
         opts.detect_drum_names,
         ChannelMask::default(),
@@ -330,13 +345,346 @@ pub fn convert_file(path: &std::path::Path, opts: &ImportOptions) -> anyhow::Res
 /// Inspect a MIDI file without converting it. Surfaces enough metadata for
 /// the MIDI Lab to render a track list, score brief, and decide what to include.
 pub fn inspect_bytes(data: &[u8]) -> anyhow::Result<MidiMetadata> {
-    let midi = MidiData::from_bytes(data)?;
+    let midi = parse_validated_midi(data)?;
     Ok(analyze_midi(&midi))
 }
 
 pub fn inspect_file(path: &std::path::Path) -> anyhow::Result<MidiMetadata> {
     let data = std::fs::read(path)?;
     inspect_bytes(&data)
+}
+
+#[derive(Debug, Clone, Copy)]
+struct ClockPoint {
+    tick: u64,
+    sec: f64,
+    micros_per_quarter: u32,
+}
+
+enum SmfClock {
+    Metrical {
+        tpq: f64,
+        points: Vec<ClockPoint>,
+        default_dur_ticks: u64,
+    },
+    Timecode {
+        sec_per_tick: f64,
+        default_dur_sec: f64,
+    },
+}
+
+impl SmfClock {
+    fn from_smf(timing: Timing, mut tempos: Vec<(u64, u32)>) -> Self {
+        tempos.sort_by_key(|&(tick, _)| tick);
+        let first_micros = tempos.first().map_or(500_000, |&(_, m)| m);
+        match timing {
+            Timing::Metrical(tpb) => {
+                let tpq_u16 = tpb.as_int();
+                let tpq = f64::from(tpq_u16);
+                let mut dedup: Vec<(u64, u32)> = Vec::with_capacity(tempos.len().max(1));
+                for (tick, micros) in tempos {
+                    if let Some(last) = dedup.last_mut()
+                        && last.0 == tick
+                    {
+                        *last = (tick, micros);
+                    } else {
+                        dedup.push((tick, micros));
+                    }
+                }
+                if dedup.first().map_or(1, |&(t, _)| t) != 0 {
+                    dedup.insert(0, (0, 500_000));
+                }
+                let mut points = Vec::with_capacity(dedup.len());
+                let mut sec = 0.0f64;
+                let (mut prev_tick, mut prev_micros) = dedup[0];
+                points.push(ClockPoint {
+                    tick: prev_tick,
+                    sec,
+                    micros_per_quarter: prev_micros,
+                });
+                for (tick, micros) in dedup.into_iter().skip(1) {
+                    let dt = tick.saturating_sub(prev_tick);
+                    sec += (dt as f64) * (f64::from(prev_micros) * 1e-6) / tpq;
+                    points.push(ClockPoint {
+                        tick,
+                        sec,
+                        micros_per_quarter: micros,
+                    });
+                    prev_tick = tick;
+                    prev_micros = micros;
+                }
+                let default_dur_ticks = ((tpq * 0.1).round() as u64).max(1);
+                Self::Metrical {
+                    tpq,
+                    points,
+                    default_dur_ticks,
+                }
+            }
+            Timing::Timecode(fps, subframe) => {
+                let fps_val = match fps {
+                    Fps::Fps24 => 24.0,
+                    Fps::Fps25 => 25.0,
+                    Fps::Fps29 => 30.0 / 1.001,
+                    Fps::Fps30 => 30.0,
+                };
+                let sec_per_tick =
+                    (f64::from(first_micros) / f64::from(subframe)) / (fps_val * 4_000_000.0);
+                let default_dur_sec = f64::from(first_micros) * 1e-7;
+                Self::Timecode {
+                    sec_per_tick,
+                    default_dur_sec,
+                }
+            }
+        }
+    }
+
+    fn sec_at(&self, tick: u64) -> f64 {
+        match self {
+            Self::Metrical { tpq, points, .. } => {
+                let idx = points.partition_point(|p| p.tick <= tick);
+                let p = points[idx.saturating_sub(1)];
+                p.sec
+                    + (tick.saturating_sub(p.tick) as f64)
+                        * (f64::from(p.micros_per_quarter) * 1e-6)
+                        / tpq
+            }
+            Self::Timecode { sec_per_tick, .. } => tick as f64 * sec_per_tick,
+        }
+    }
+
+    fn default_duration_at(&self, tick: u64) -> (u64, f64) {
+        match self {
+            Self::Metrical {
+                points,
+                default_dur_ticks,
+                ..
+            } => {
+                let idx = points.partition_point(|p| p.tick <= tick);
+                let p = points[idx.saturating_sub(1)];
+                (*default_dur_ticks, f64::from(p.micros_per_quarter) * 1e-7)
+            }
+            Self::Timecode {
+                default_dur_sec, ..
+            } => (0, *default_dur_sec),
+        }
+    }
+}
+
+/// Pre-validate SMF header and timing meta-events, parse via `midi-to-strudel`,
+/// repair overlapping same-pitch `NoteOn` durations, and split multi-channel
+/// `MTrk`s into per-channel [`TrackInfo`] entries.
+fn parse_validated_midi(data: &[u8]) -> anyhow::Result<MidiData> {
+    let smf = Smf::parse(data).map_err(|e| anyhow::anyhow!("Failed to parse MIDI file: {e}"))?;
+
+    let tpq = match smf.header.timing {
+        Timing::Metrical(tpb) => {
+            let v = tpb.as_int();
+            if v == 0 {
+                anyhow::bail!("invalid MIDI header: metrical division is 0 ticks per quarter note");
+            }
+            Some(v)
+        }
+        Timing::Timecode(_, subframe) => {
+            if subframe == 0 {
+                anyhow::bail!("invalid MIDI header: timecode subframe division is 0");
+            }
+            None
+        }
+    };
+
+    let mut tempo_points: Vec<(u64, u32)> = Vec::new();
+    for track in &smf.tracks {
+        let mut abs_tick = 0u64;
+        for ev in track {
+            abs_tick = abs_tick.saturating_add(u64::from(ev.delta.as_int()));
+            match ev.kind {
+                TrackEventKind::Meta(MetaMessage::Tempo(tempo)) => {
+                    let micros = tempo.as_int();
+                    if micros == 0 {
+                        anyhow::bail!(
+                            "invalid MIDI tempo meta-event: 0 microseconds per quarter note"
+                        );
+                    }
+                    tempo_points.push((abs_tick, micros));
+                }
+                TrackEventKind::Meta(MetaMessage::TimeSignature(num, denom_pow, _, _)) => {
+                    if num == 0 {
+                        anyhow::bail!("invalid MIDI time signature: numerator is 0");
+                    }
+                    if denom_pow > 6 {
+                        anyhow::bail!(
+                            "invalid MIDI time signature: denominator 2^{denom_pow} exceeds 64"
+                        );
+                    }
+                    if let Some(ticks_per_quarter) = tpq {
+                        let ticks_per_bar =
+                            (u64::from(ticks_per_quarter) * 4 * u64::from(num)) >> denom_pow;
+                        if ticks_per_bar == 0 {
+                            anyhow::bail!(
+                                "invalid MIDI time signature: 0 ticks per bar at {ticks_per_quarter} PPQ"
+                            );
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    let mut midi = MidiData::from_bytes(data)?;
+    if !midi.bpm.is_finite() || midi.bpm <= 0.0 {
+        anyhow::bail!("invalid MIDI tempo: {}", midi.bpm);
+    }
+    if !midi.cycle_len.is_finite() || midi.cycle_len <= 0.0 {
+        anyhow::bail!("invalid MIDI bar length: {}", midi.cycle_len);
+    }
+    if midi.cycle_ticks == Some(0) {
+        anyhow::bail!("invalid MIDI bar tick resolution: 0 ticks per bar");
+    }
+
+    let clock = SmfClock::from_smf(smf.header.timing, tempo_points);
+    repair_overlapping_note_ons(&smf, &clock, &mut midi.track_info);
+    midi.track_info = split_tracks_by_channel(midi.track_info);
+    Ok(midi)
+}
+
+fn repair_overlapping_note_ons(smf: &Smf<'_>, clock: &SmfClock, track_info: &mut [TrackInfo]) {
+    let mut info_iter = track_info.iter_mut();
+    for smf_track in &smf.tracks {
+        let has_notes = smf_track.iter().any(|ev| {
+            matches!(
+                ev.kind,
+                TrackEventKind::Midi {
+                    message: MidiMessage::NoteOn { vel, .. },
+                    ..
+                } if vel.as_int() > 0
+            )
+        });
+        if !has_notes {
+            continue;
+        }
+        let Some(t_info) = info_iter.next() else {
+            break;
+        };
+
+        let mut active: Vec<VecDeque<usize>> = vec![VecDeque::new(); 16 * 128];
+        let mut had_overlap = false;
+        let mut cursor = 0usize;
+        for ev in smf_track {
+            if let TrackEventKind::Midi { channel, message } = ev.kind {
+                let ch = channel.as_int() as usize;
+                match message {
+                    MidiMessage::NoteOn { key, vel } if vel.as_int() > 0 => {
+                        let slot = (ch << 7) | (key.as_int() as usize);
+                        if !active[slot].is_empty() {
+                            had_overlap = true;
+                        }
+                        active[slot].push_back(cursor);
+                        cursor += 1;
+                    }
+                    MidiMessage::NoteOn { key, .. } | MidiMessage::NoteOff { key, .. } => {
+                        let slot = (ch << 7) | (key.as_int() as usize);
+                        let _ = active[slot].pop_front();
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if !had_overlap || cursor != t_info.events.len() {
+            continue;
+        }
+
+        for q in &mut active {
+            q.clear();
+        }
+        let mut events = t_info.events.to_vec();
+        let mut abs_tick = 0u64;
+        let mut event_idx = 0usize;
+
+        for ev in smf_track {
+            abs_tick = abs_tick.saturating_add(u64::from(ev.delta.as_int()));
+            if let TrackEventKind::Midi { channel, message } = ev.kind {
+                let ch = channel.as_int() as usize;
+                match message {
+                    MidiMessage::NoteOn { key, vel } if vel.as_int() > 0 => {
+                        let slot = (ch << 7) | (key.as_int() as usize);
+                        active[slot].push_back(event_idx);
+                        event_idx += 1;
+                    }
+                    MidiMessage::NoteOn { key, .. } | MidiMessage::NoteOff { key, .. } => {
+                        let slot = (ch << 7) | (key.as_int() as usize);
+                        if let Some(idx) = active[slot].pop_front() {
+                            let start_tick = events[idx].time_tick;
+                            let next_onset = active[slot].front().map(|&n| events[n].time_tick);
+                            let mut end_tick = abs_tick.max(start_tick);
+                            if let Some(nt) = next_onset
+                                && nt > start_tick
+                            {
+                                end_tick = end_tick.min(nt);
+                            }
+                            events[idx].duration_ticks = end_tick - start_tick;
+                            events[idx].duration_sec =
+                                (clock.sec_at(end_tick) - events[idx].time_sec).max(0.0);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        for mut queue in active {
+            while let Some(idx) = queue.pop_front() {
+                let start_tick = events[idx].time_tick;
+                let next_onset = queue.front().map(|&n| events[n].time_tick);
+                if let Some(nt) = next_onset
+                    && nt > start_tick
+                {
+                    events[idx].duration_ticks = nt - start_tick;
+                    events[idx].duration_sec = (clock.sec_at(nt) - events[idx].time_sec).max(0.0);
+                } else if events[idx].duration_ticks == 0 && events[idx].duration_sec <= 0.0 {
+                    if abs_tick > start_tick {
+                        events[idx].duration_ticks = abs_tick - start_tick;
+                        events[idx].duration_sec =
+                            (clock.sec_at(abs_tick) - events[idx].time_sec).max(0.0);
+                    } else {
+                        let (dt, ds) = clock.default_duration_at(start_tick);
+                        events[idx].duration_ticks = dt;
+                        events[idx].duration_sec = ds;
+                    }
+                }
+            }
+        }
+
+        t_info.events = events.into_boxed_slice();
+    }
+}
+
+fn split_tracks_by_channel(tracks: Box<[TrackInfo]>) -> Box<[TrackInfo]> {
+    let mut out = Vec::with_capacity(tracks.len());
+    for mut t in tracks.into_vec() {
+        let mut by_channel: BTreeMap<u8, Vec<NoteEvent>> = BTreeMap::new();
+        for ev in t.events.iter() {
+            by_channel.entry(ev.channel).or_default().push(ev.clone());
+        }
+        if by_channel.len() <= 1 {
+            if let Some(&ch) = by_channel.keys().next() {
+                t.channel = Some(ch);
+            }
+            out.push(t);
+        } else {
+            for (ch, ch_events) in by_channel {
+                out.push(TrackInfo {
+                    channel: Some(ch),
+                    program: if ch == DRUM_CHANNEL { None } else { t.program },
+                    name: t.name.clone(),
+                    pan: t.pan,
+                    events: ch_events.into_boxed_slice(),
+                    cc_values: t.cc_values.clone(),
+                });
+            }
+        }
+    }
+    out.into_boxed_slice()
 }
 
 fn analyze_midi(midi: &MidiData) -> MidiMetadata {
@@ -355,14 +703,16 @@ fn analyze_midi(midi: &MidiData) -> MidiMetadata {
         .map(|(index, t)| {
             let channel = t.channel;
             let name = t.name.clone();
-            let is_drum =
-                channel == Some(9) || name.as_deref().map(is_drum_track_name).unwrap_or(false);
+            let is_drum = channel == Some(DRUM_CHANNEL)
+                || name.as_deref().map(is_drum_track_name).unwrap_or(false);
             #[expect(
                 clippy::redundant_closure_for_method_calls,
                 reason = "MidiNoteNumber's path is not re-exported by midi-to-strudel"
             )]
             let program = t.program.map(|p| p.get());
-            if let Some(p) = program {
+            if let Some(p) = program
+                && !is_drum
+            {
                 programs.insert(p);
             }
 
@@ -375,7 +725,10 @@ fn analyze_midi(midi: &MidiData) -> MidiMetadata {
                 if end > duration_secs {
                     duration_secs = end;
                 }
-                if let Some(midi_n) = parse_note_name(&ev.note) {
+                if !is_drum
+                    && ev.channel != DRUM_CHANNEL
+                    && let Some(midi_n) = parse_note_name(&ev.note)
+                {
                     t_min = Some(t_min.map_or(midi_n, |m| m.min(midi_n)));
                     t_max = Some(t_max.map_or(midi_n, |m| m.max(midi_n)));
                     pitch_min = Some(pitch_min.map_or(midi_n, |m| m.min(midi_n)));
@@ -1348,5 +1701,157 @@ mod tests {
         assert!(meta.duration_secs > 0.0);
         assert!(meta.max_polyphony >= 1);
         assert!(!meta.tracks.is_empty());
+    }
+
+    fn build_smf(division: [u8; 2], track_body: &[u8]) -> Vec<u8> {
+        let mut trk = track_body.to_vec();
+        trk.extend([0x00, 0xFF, 0x2F, 0x00]);
+        let mut smf = b"MThd".to_vec();
+        smf.extend([0, 0, 0, 6, 0, 0, 0, 1, division[0], division[1]]);
+        smf.extend(b"MTrk");
+        smf.extend(u32::try_from(trk.len()).unwrap().to_be_bytes());
+        smf.extend(trk);
+        smf
+    }
+
+    fn encode_vlq(mut n: u32) -> Vec<u8> {
+        let mut rev = vec![(n & 0x7F) as u8];
+        n >>= 7;
+        while n > 0 {
+            rev.push(((n & 0x7F) as u8) | 0x80);
+            n >>= 7;
+        }
+        rev.reverse();
+        rev
+    }
+
+    #[test]
+    fn format0_splits_channels_filters_accurately_and_excludes_drum_pitches() {
+        let smf = blip_drums_smf();
+        let meta = inspect_bytes(&smf).expect("inspect format-0");
+        assert_eq!(meta.tracks.len(), 2, "expected ch 0 + ch 9 split rows");
+        assert_eq!(meta.tracks[0].channel, Some(0));
+        assert!(!meta.tracks[0].is_drum);
+        assert_eq!(meta.tracks[0].note_count, 1);
+        assert_eq!(meta.tracks[0].pitch_min, Some(60));
+        assert_eq!(meta.tracks[0].pitch_max, Some(60));
+
+        assert_eq!(meta.tracks[1].channel, Some(9));
+        assert!(meta.tracks[1].is_drum);
+        assert_eq!(meta.tracks[1].note_count, 8);
+        // Drum notes (GM kick 36 = C2) must not pollute pitched range stats.
+        assert_eq!(meta.tracks[1].pitch_min, None);
+        assert_eq!(meta.tracks[1].pitch_max, None);
+        assert_eq!(meta.pitch_min, Some(60));
+        assert_eq!(meta.pitch_max, Some(60));
+        assert_eq!(meta.pitch_range_label, "C4");
+
+        // Channel filter [9] keeps only drums.
+        let drums_only = convert_bytes(
+            &smf,
+            &ImportOptions {
+                included_channels: Some(vec![9]),
+                ..Default::default()
+            },
+        )
+        .expect("drums only");
+        assert!(drums_only.code.contains("bd"), "{}", drums_only.code);
+        assert!(!drums_only.code.to_ascii_lowercase().contains("c4"));
+
+        // Channel filter [0] keeps only piano, excluding ch 9 drums.
+        let piano_only = convert_bytes(
+            &smf,
+            &ImportOptions {
+                included_channels: Some(vec![0]),
+                ..Default::default()
+            },
+        )
+        .expect("piano only");
+        assert!(piano_only.code.to_ascii_lowercase().contains("c4"));
+        assert!(!piano_only.code.contains("bd"), "{}", piano_only.code);
+
+        // Empty channel list returns an explicit error instead of keeping all channels.
+        let err = convert_bytes(
+            &smf,
+            &ImportOptions {
+                included_channels: Some(Vec::new()),
+                ..Default::default()
+            },
+        )
+        .err()
+        .expect("empty channel selection must fail")
+        .to_string();
+        assert!(err.contains("no channels selected"), "got: {err}");
+    }
+
+    #[test]
+    fn smf_validation_rejects_zero_ppq_zero_tempo_and_invalid_time_signatures() {
+        // 1. Timing::Metrical(0)
+        let zero_ppq = build_smf([0x00, 0x00], &[0x00, 0x90, 60, 80, 0x60, 0x80, 60, 0]);
+        assert!(inspect_bytes(&zero_ppq).is_err());
+        assert!(convert_bytes(&zero_ppq, &ImportOptions::default()).is_err());
+
+        // 2. 0 us/quarter tempo meta-event
+        let zero_tempo = build_smf(
+            [0x01, 0xE0],
+            &[
+                0x00, 0xFF, 0x51, 0x03, 0x00, 0x00, 0x00, // 0 us/qn
+                0x00, 0x90, 60, 80, 0x60, 0x80, 60, 0,
+            ],
+        );
+        assert!(inspect_bytes(&zero_tempo).is_err());
+        assert!(convert_bytes(&zero_tempo, &ImportOptions::default()).is_err());
+
+        // 3. 0/4 time signature (numerator = 0)
+        let zero_num_ts = build_smf(
+            [0x01, 0xE0],
+            &[
+                0x00, 0xFF, 0x58, 0x04, 0x00, 0x02, 0x18, 0x08, // 0/4
+                0x00, 0x90, 60, 80, 0x60, 0x80, 60, 0,
+            ],
+        );
+        assert!(inspect_bytes(&zero_num_ts).is_err());
+        assert!(convert_bytes(&zero_num_ts, &ImportOptions::default()).is_err());
+
+        // 4. Extreme denominator time signature (2^9 = 512)
+        let extreme_denom_ts = build_smf(
+            [0x01, 0xE0],
+            &[
+                0x00, 0xFF, 0x58, 0x04, 0x04, 0x09, 0x18, 0x08, // 4 / 2^9
+                0x00, 0x90, 60, 80, 0x60, 0x80, 60, 0,
+            ],
+        );
+        assert!(inspect_bytes(&extreme_denom_ts).is_err());
+        assert!(convert_bytes(&extreme_denom_ts, &ImportOptions::default()).is_err());
+    }
+
+    #[test]
+    fn overlapping_same_pitch_note_ons_keep_nonzero_durations() {
+        // Tick 0: C4 NoteOn, Tick 240: C4 NoteOn (overlapping!), Tick 250: C4 NoteOff, Tick 480: C4 NoteOff.
+        let mut trk = Vec::new();
+        trk.extend([0x00, 0x90, 60, 80]);
+        trk.extend(encode_vlq(240));
+        trk.extend([0x90, 60, 90]);
+        trk.extend(encode_vlq(10));
+        trk.extend([0x80, 60, 0]);
+        trk.extend(encode_vlq(230));
+        trk.extend([0x80, 60, 0]);
+        let smf = build_smf([0x01, 0xE0], &trk);
+
+        let res = convert_bytes(&smf, &ImportOptions::default()).expect("overlapping C4");
+        assert_eq!(res.cleanup.removed_short, 0, "{:?}", res.cleanup);
+        assert_eq!(res.cleanup.notes_after, 2, "{:?}", res.cleanup);
+    }
+
+    #[test]
+    fn pathological_delta_ticks_capped_by_max_default_bars() {
+        // Single note at bar 0 followed by a note ~100,000 bars later with bar_limit == 0.
+        let mut trk = vec![0x00, 0x90, 60, 80, 0x60, 0x80, 60, 0];
+        trk.extend(encode_vlq(192_000_000));
+        trk.extend([0x90, 64, 80, 0x60, 0x80, 64, 0]);
+        let smf = build_smf([0x01, 0xE0], &trk);
+
+        let res = convert_bytes(&smf, &ImportOptions::default()).expect("capped conversion");
+        assert!(!res.code.is_empty());
     }
 }

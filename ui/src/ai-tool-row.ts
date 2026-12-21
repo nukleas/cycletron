@@ -76,6 +76,25 @@ export function toolRowFromTrace(t: ToolTrace): HTMLDetailsElement {
     return row;
 }
 
+/**
+ * Find the `<details class="ai-tool">` matching `id` without interpolating `id`
+ * into a CSS selector. Prefers unfinished (`ai-tool-pending`) rows if duplicate
+ * tool-call IDs occur within the same assistant turn.
+ */
+export function findMatchingToolRow(
+    container: {querySelectorAll<T extends Element>(selector: string): Iterable<T>} | null | undefined,
+    id: string,
+): HTMLDetailsElement | null {
+    if (!container) return null;
+    let fallback: HTMLDetailsElement | null = null;
+    for (const row of container.querySelectorAll<HTMLDetailsElement>('.ai-tool')) {
+        if (row.dataset.toolId !== id) continue;
+        if (row.classList.contains('ai-tool-pending')) return row;
+        fallback ??= row;
+    }
+    return fallback;
+}
+
 function formatInput(input: unknown): string {
     try {
         const s = JSON.stringify(input, null, 1) ?? '{}';

@@ -21,7 +21,7 @@ import {fileManager} from '../file-manager.js';
 import type {Shot} from '../fullscreen-viz.js';
 import {basename} from '../paths.js';
 import {stage} from '../stage.js';
-import {invoke, isWeb} from '../tauri.js';
+import {invoke, isTauri, isWeb} from '../tauri.js';
 import {WEB_LIBRARY_ROOT} from '../web-backend.js';
 import {VIZ_MODES} from '../viz/registry.js';
 import type {PatternHandle} from '../../pkg';
@@ -143,6 +143,28 @@ class LiveShow {
         await this.start(text);
     }
 
+    /** Restore an open show pane from a session snapshot without auto-starting audio. */
+    async restoreSessionShow(path: string, unsavedText: string | null, showDirty: boolean): Promise<void> {
+        let diskText: string;
+        let ctx: ShowContext;
+        try {
+            diskText = await invoke<string>('read_text', {path});
+            ctx = await context(path);
+        } catch {
+            return;
+        }
+        this.path = path;
+        this.ctx = ctx;
+        showPane.open(path, diskText, {
+            onEdit: (edited) => void (this.plan.length ? this.apply(edited) : this.start(edited)),
+            onClose: () => void this.stop(),
+            sections: (index) => [...new Set(this.plan[index]?.cues.map((c) => c.label) ?? [])],
+        });
+        if (showDirty && unsavedText !== null) {
+            showPane.restoreUnsaved(unsavedText);
+        }
+    }
+
     /** Plan the show and play it. A problem is marked in the pane, to fix there. */
     private async start(text: string): Promise<void> {
         const ctx = this.ctx;
@@ -201,7 +223,7 @@ class LiveShow {
     /** End the show, offering to save an edited show file first. False if cancelled or the save failed. */
     async stop({cancellable = true} = {}): Promise<boolean> {
         if (!this.path) return true;
-        if (showPane.isDirty) {
+        if (isTauri && showPane.isDirty) {
             const question = `Save your changes to "${basename(this.path)}"?`;
             const answer = cancellable
                 ? await saveChangesDialog(question)
@@ -272,7 +294,7 @@ class LiveShow {
         }
         stage.setShowCode(frame);
         return {
-            mode: frame.mode, view: frame.view, overlay: director.overlay,
+            mode: frame.mode, take: frame.take, view: frame.view, overlay: director.overlay,
             entering: frame.entering, fades: director.fades,
             palette: frame.palette, finish: frame.finish, scanlines: frame.scanlines, time: frame.time,
             strobe: frame.strobe, dim: frame.dim, speed: frame.speed,

@@ -32,6 +32,7 @@
                 <div id="visualsMenu" class="dropdown-menu" role="menu" aria-labelledby="visualsMenuBtn" hidden></div>
             </div>
             <button id="webShareBtn" class="header-menu-btn web-only" type="button" data-tooltip="Copy a link to this pattern">Share</button>
+            <button id="webAboutBtn" class="header-menu-btn web-only" type="button" data-tooltip="Corresponding source and audio licenses">Source &amp; Licenses</button>
             <a id="webDownloadLink" class="header-menu-btn web-only" href="/#download" target="_blank" rel="noopener" data-tooltip="Get the desktop app">Download</a>
             <div class="transport-group">
                 <span data-tooltip="Back 5 cycles"><button id="skipBackBtn" class="skip-btn" disabled aria-label="Skip back 5 cycles"><svg class="btn-icon" width="12" height="12" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="4" y="5" width="2.5" height="14"/><polygon points="20,5 9,12 20,19"/></svg> 5</button></span>
@@ -591,28 +592,53 @@
     <!-- About modal -->
     <div id="aboutModal" class="app-modal" hidden role="dialog" aria-modal="true" aria-labelledby="aboutTitle">
         <div class="app-modal-backdrop" data-dismiss></div>
-        <div class="app-modal-window app-modal-window--small" role="document">
+        <div class="app-modal-window" role="document">
             <div class="app-modal-header">
                 <span id="aboutTitle">About</span>
                 <button class="app-modal-close" data-dismiss aria-label="Close"><svg width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><line x1="2" y1="2" x2="10" y2="10"/><line x1="10" y1="2" x2="2" y2="10"/></svg></button>
             </div>
             <div class="about-modal-body">
                 <div class="about-logo">CYCLE<span class="about-logo-accent">TRON</span></div>
-                <div class="about-tagline">Live coding for music, built on Rust</div>
+                <div class="about-tagline">Live-coding music instrument</div>
                 <p class="about-credit">A NaderLabs project · engine: strudel-rs</p>
                 <p class="about-license">Licensed under AGPL-3.0-or-later</p>
                 <p class="about-privacy">Privacy: prompts and pattern text go to the AI provider you choose. API keys stay on this machine. Local logs and agent stats are not uploaded.</p>
                 <dl class="about-grid">
                     <dt>Version</dt><dd id="aboutVersion">—</dd>
                     <dt>Identifier</dt><dd id="aboutIdentifier">—</dd>
-                    <dt>Tauri</dt><dd id="aboutTauri">—</dd>
+                    <dt>Runtime</dt><dd id="aboutTauri">—</dd>
                 </dl>
                 <div class="about-links">
-                    <button id="aboutGuideBtn" class="app-modal-link">User Guide</button>
-                    <button id="aboutDialectBtn" class="app-modal-link">Dialect</button>
-                    <button id="aboutWhatsNewBtn" class="app-modal-link">What's New</button>
-                    <button id="aboutDocsBtn" class="app-modal-link">Strudel Docs (web)</button>
-                    <button id="aboutCheckUpdates" class="app-modal-link">Check for Updates</button>
+                    <button id="aboutGuideBtn" class="app-modal-link" type="button">User Guide</button>
+                    <button id="aboutDialectBtn" class="app-modal-link" type="button">Dialect</button>
+                    <button id="aboutWhatsNewBtn" class="app-modal-link" type="button">What's New</button>
+                    <button id="aboutDocsBtn" class="app-modal-link" type="button">Strudel Docs (web)</button>
+                    <button id="aboutCheckUpdates" class="app-modal-link" type="button">Check for Updates</button>
+                </div>
+                <div class="about-notices" aria-label="Source and third-party notices">
+                    <h4 class="about-notices-title">Corresponding Source (AGPL-3.0 §§6 &amp; 13)</h4>
+                    <p>Cycletron is free software licensed under the GNU Affero General Public License v3.0 or later. Complete Corresponding Source is available at:</p>
+                    <ul class="about-notices-list">
+                        <li>Cycletron source: <a href="https://github.com/nukleas/cycletron" target="_blank" rel="noopener">https://github.com/nukleas/cycletron</a></li>
+                        <li>strudel-rs engine source (v0.2.0): <a href="https://codeberg.org/nukleas/strudel-rs/src/tag/v0.2.0" target="_blank" rel="noopener">https://codeberg.org/nukleas/strudel-rs/src/tag/v0.2.0</a></li>
+                        <li>Derived from upstream Strudel (<a href="https://codeberg.org/uzu/strudel" target="_blank" rel="noopener">uzu/strudel</a>, Copyright (C) Strudel contributors, AGPL-3.0-or-later). Cycletron is not affiliated with or endorsed by strudel.cc.</li>
+                    </ul>
+                    <h4 class="about-notices-title">Bundled Audio &amp; Sample Notices</h4>
+                    <ul class="about-notices-list">
+                        <li><strong>Fluid (R3) SoundFont (FluidR3_GM):</strong> Copyright (c) 2000-2002, 2008, 2013 Frank Wen (MIT License).</li>
+                        <li><strong>WebAudioFont renderings (webaudiofontdata):</strong> Copyright (c) 2017 Sergey Surikov (MIT License).</li>
+                        <li><strong>Garden hi-hat samples:</strong> <code>11_hh_mot4i.wav</code> and <code>14_hh_mot4i.wav</code> by Mot4i (Freesound / <a href="https://github.com/mot4i/garden" target="_blank" rel="noopener">mot4i/garden</a>).</li>
+                        <li><strong>Additional bundled samples:</strong> TR-808 by Michael Fischer (CC0), Versilian Community Sample Library (CC0), BushDrum, MckSamplePacks, and Clean-Samples (CC0 / Unlicense).<span class="web-only"> Full attribution: <a href="/play/licenses/ATTRIBUTION.md" target="_blank" rel="noopener">/play/licenses/ATTRIBUTION.md</a>.</span></li>
+                    </ul>
+                    <pre class="about-mit-text">MIT License Notice (FluidR3_GM &amp; webaudiofontdata)
+Copyright (c) 2000-2002, 2008, 2013 Frank Wen
+Copyright (c) 2017 Sergey Surikov
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.</pre>
                 </div>
             </div>
             <div class="app-modal-actions">
@@ -704,6 +730,7 @@
                         <select id="prefsAudioOutput">
                             <option value="">System default</option>
                         </select>
+                        <div class="prefs-field-hint" id="prefsAudioOutputNote" hidden></div>
                     </div>
                     <label class="prefs-field">
                         <span>Metronome volume</span>

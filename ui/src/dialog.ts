@@ -11,7 +11,7 @@
  */
 
 import type {OpenDialogOptions, SaveDialogOptions} from '@tauri-apps/plugin-dialog';
-import {isTauri} from './tauri.js';
+import {invoke, isTauri} from './tauri.js';
 
 const TITLE = 'Cycletron';
 
@@ -63,18 +63,26 @@ export async function saveChangesDialog(message: string): Promise<'save' | 'disc
     return picked === 'Save' ? 'save' : picked === 'Discard' ? 'discard' : 'cancel';
 }
 
-/** Native save-file picker. Resolves `null` when cancelled or outside Tauri. */
+/** Native save-file picker routed through the backend so the chosen destination
+ *  is authorized in `AppState`. Resolves `null` when cancelled or outside Tauri. */
 export async function saveFileDialog(opts: SaveDialogOptions): Promise<string | null> {
     if (!isTauri) return null;
-    const {save} = await plugin();
-    return save(opts);
+    return invoke<string | null>('pick_save_path', {
+        title: opts.title ?? null,
+        defaultPath: typeof opts.defaultPath === 'string' ? opts.defaultPath : null,
+        filters: opts.filters ?? null,
+    });
 }
 
 /** Native single-selection open picker (file or, with `directory: true`, a
- *  folder). Resolves `null` when cancelled or outside Tauri. */
+ *  folder) routed through the backend so the chosen path is authorized in `AppState`.
+ *  Resolves `null` when cancelled or outside Tauri. */
 export async function openPathDialog(opts: Omit<OpenDialogOptions, 'multiple'> = {}): Promise<string | null> {
     if (!isTauri) return null;
-    const {open} = await plugin();
-    const picked = await open({...opts, multiple: false});
-    return typeof picked === 'string' ? picked : null;
+    return invoke<string | null>('pick_open_path', {
+        directory: Boolean(opts.directory),
+        title: opts.title ?? null,
+        defaultPath: typeof opts.defaultPath === 'string' ? opts.defaultPath : null,
+        filters: opts.filters ?? null,
+    });
 }

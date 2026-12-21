@@ -240,6 +240,7 @@ pub async fn run_agent_loop(
     state.reset_agent_write_run();
     let telemetry_dir = state.app_data_dir();
     let mut cancel_rx = state.subscribe_agent_cancel();
+    let iter_base = recovered_tool_iter_base(session_messages);
 
     for iteration in 0..MAX_ITERATIONS {
         if *cancel_rx.borrow_and_update() {
@@ -278,7 +279,8 @@ pub async fn run_agent_loop(
         // arguments}```) instead of a native tool_call. Recover those into real
         // ToolUse blocks so the same models that pick the right tool but can't
         // format it still work. No-op when a native call is already present.
-        recover_text_tool_calls(&mut response.content, tool_defs);
+        let recovered_calls =
+            recover_text_tool_calls(&mut response.content, tool_defs, iter_base + iteration);
 
         let mut response_text = String::new();
         let mut tool_calls: Vec<(String, String, serde_json::Value)> = Vec::new();
@@ -324,6 +326,14 @@ pub async fn run_agent_loop(
             };
         }
 
+        for (id, name, input) in &recovered_calls {
+            let _ = event_tx.send(AgentEvent::ToolCall {
+                id: id.clone(),
+                name: name.clone(),
+                input: input.clone(),
+            });
+        }
+
         api_messages.push(ApiMessage {
             role: "assistant".to_string(),
             content: response.content.clone(),
@@ -359,6 +369,14 @@ pub async fn run_agent_loop(
                          holds, and `slowcat`/`<...>` instead of fully expanding every event — \
                          and keep the whole reply shorter so the tool call completes.",
                         client.max_tokens()
+                    ),
+                )
+            } else if let Some(parse_err) = cycletron_agent::types::tool_input_parse_error(input) {
+                warn!("tool '{name}' arguments were not valid JSON ({parse_err}); not executing");
+                ToolOutcome::failed(
+                    ToolCategory::BadArgument,
+                    format!(
+                        "Tool arguments for `{name}` were not valid JSON ({parse_err}). Re-emit the tool call with valid JSON escaping."
                     ),
                 )
             } else {
@@ -585,44 +603,85 @@ fn opt_usize(input: &serde_json::Value, key: &str, default: usize) -> usize {
     input[key].as_u64().map_or(default, |n| n as usize)
 }
 
-/// Convert session ChatMessages to Claude API messages.
+/// Compute a monotonic iteration offset above any previously persisted `txt-*`
+/// tool traces so recovered text tool call IDs never collide across turns.
+fn recovered_tool_iter_base(messages: &[ChatMessage]) -> usize {
+    let prior_assistant_turns = messages
+        .iter()
+        .filter(|m| m.role == ChatRole::Assistant)
+        .count();
+    let max_recorded_iter = messages
+        .iter()
+        .flat_map(|m| m.tools.iter())
+        .filter_map(|t| {
+            let rest = t.id.strip_prefix("txt-")?;
+            let (iter_str, _) = rest.split_once('-')?;
+            iter_str.parse::<usize>().ok()
+        })
+        .max();
+    let by_turns = prior_assistant_turns * MAX_ITERATIONS;
+    match max_recorded_iter {
+        Some(m) => by_turns.max(m + 1),
+        None => by_turns,
+    }
+}
+
+fn push_api_message(out: &mut Vec<ApiMessage>, role: &str, content: Vec<ContentBlock>) {
+    if role == "user"
+        && let Some(last) = out.last_mut()
+        && last.role == "user"
+    {
+        for block in content {
+            match (last.content.last_mut(), block) {
+                (Some(ContentBlock::Text { text: prev }), ContentBlock::Text { text: next }) => {
+                    if !prev.is_empty() && !next.is_empty() {
+                        prev.push_str("\n\n");
+                    }
+                    prev.push_str(&next);
+                }
+                (_, other) => last.content.push(other),
+            }
+        }
+        return;
+    }
+    out.push(ApiMessage {
+        role: role.to_string(),
+        content,
+    });
+}
+
+/// Convert session ChatMessages to canonical API messages with strict
+/// user/assistant role alternation.
 ///
 /// Assistant turns that called tools are expanded back into their structured
-/// exchange — the assistant's `tool_use` blocks followed by a matching `user`
-/// turn of `tool_result` blocks — so the model recalls what it already tried.
-/// Without this, tool activity is lost to text-only history and the model
-/// repeats itself. The system prompt is passed separately, so System messages
-/// are skipped.
+/// three-step exchange:
+///   1) `assistant` carrying `[ToolUse...]`
+///   2) `user` carrying `[ToolResult...]`
+///   3) `assistant` carrying `[Text(final_reply_or_fallback)]` (when `m.content`
+///      is non-empty, or `"[Applied tool updates]"` when another message follows)
+///
+/// Adjacent `user` messages (for example after a cancelled or failed turn) are
+/// coalesced so two consecutive `user` turns are never sent to providers.
 fn session_to_api_messages(messages: &[ChatMessage]) -> Vec<ApiMessage> {
+    let active: Vec<&ChatMessage> = messages
+        .iter()
+        .filter(|m| m.role != ChatRole::System)
+        .collect();
     let mut out = Vec::new();
-    for m in messages {
-        let role = match m.role {
-            ChatRole::User => "user",
-            ChatRole::Assistant => "assistant",
-            ChatRole::System => continue,
-        };
-
-        if role == "assistant" && !m.tools.is_empty() {
-            // Rebuild the assistant turn: any prose, then each tool_use.
-            let mut content = Vec::new();
-            if !m.content.is_empty() {
-                content.push(ContentBlock::Text {
-                    text: m.content.clone(),
-                });
-            }
-            for t in &m.tools {
-                content.push(ContentBlock::ToolUse {
+    for (idx, m) in active.iter().enumerate() {
+        let has_next = idx + 1 < active.len();
+        if m.role == ChatRole::Assistant && !m.tools.is_empty() {
+            let tool_uses = m
+                .tools
+                .iter()
+                .map(|t| ContentBlock::ToolUse {
                     id: t.id.clone(),
                     name: t.name.clone(),
                     input: t.input.clone(),
-                });
-            }
-            out.push(ApiMessage {
-                role: "assistant".to_string(),
-                content,
-            });
+                })
+                .collect();
+            push_api_message(&mut out, "assistant", tool_uses);
 
-            // The paired user turn carrying every tool_result (order matches).
             let results = m
                 .tools
                 .iter()
@@ -632,17 +691,38 @@ fn session_to_api_messages(messages: &[ChatMessage]) -> Vec<ApiMessage> {
                     is_error: (!t.outcome.ok).then_some(true),
                 })
                 .collect();
-            out.push(ApiMessage {
-                role: "user".to_string(),
-                content: results,
-            });
+            push_api_message(&mut out, "user", results);
+
+            if !m.content.is_empty() {
+                push_api_message(
+                    &mut out,
+                    "assistant",
+                    vec![ContentBlock::Text {
+                        text: m.content.clone(),
+                    }],
+                );
+            } else if has_next {
+                push_api_message(
+                    &mut out,
+                    "assistant",
+                    vec![ContentBlock::Text {
+                        text: "[Applied tool updates]".to_string(),
+                    }],
+                );
+            }
         } else {
-            out.push(ApiMessage {
-                role: role.to_string(),
-                content: vec![ContentBlock::Text {
+            let role = match m.role {
+                ChatRole::User => "user",
+                ChatRole::Assistant => "assistant",
+                ChatRole::System => unreachable!(),
+            };
+            push_api_message(
+                &mut out,
+                role,
+                vec![ContentBlock::Text {
                     text: m.content.clone(),
                 }],
-            });
+            );
         }
     }
     out

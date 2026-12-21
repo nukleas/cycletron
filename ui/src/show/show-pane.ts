@@ -126,6 +126,7 @@ class ShowPane {
         this.path = null;
         element('showPane').hidden = true;
         element('showDivider').hidden = true;
+        this.emitChanged();
     }
 
     /** Write the buffer to the show file. */
@@ -142,6 +143,18 @@ class ShowPane {
     replace(text: string): void {
         if (!this.view) return;
         this.savedText = text;
+        if (text !== this.text) {
+            this.view.dispatch({
+                changes: {from: 0, to: this.view.state.doc.length, insert: text},
+                annotations: [fromDisk.of(true), Transaction.addToHistory.of(false)],
+            });
+        }
+        this.renderDirty();
+    }
+
+    /** Restore unsaved buffer edits while keeping `savedText` at the disk baseline. */
+    restoreUnsaved(text: string): void {
+        if (!this.view) return;
         if (text !== this.text) {
             this.view.dispatch({
                 changes: {from: 0, to: this.view.state.doc.length, insert: text},
@@ -247,6 +260,13 @@ class ShowPane {
 
     private renderDirty(): void {
         element('showPaneDirty').hidden = !this.isDirty;
+        this.emitChanged();
+    }
+
+    private emitChanged(): void {
+        document.dispatchEvent(new CustomEvent('show:changed', {
+            detail: {path: this.path, dirty: this.isDirty},
+        }));
     }
 
     /** The close button and the divider drag, wired once. */

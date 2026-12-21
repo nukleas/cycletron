@@ -19,6 +19,11 @@ pub const SILENCE_DBFS: f64 = -70.0;
 /// The floor for a band's relative level, dB — an empty band reads as this.
 pub const LEVEL_FLOOR_DB: f64 = -60.0;
 
+/// Ceiling on serialized dBFS values so overflow or `+Inf` never reaches JSON.
+pub const MAX_DBFS: f64 = 120.0;
+/// Floor on serialized dBFS values (digital silence).
+pub const MIN_DBFS: f64 = -120.0;
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Measured {
     /// Share of signal power per band (sums to 1; all zero when silent).
@@ -39,17 +44,31 @@ pub struct Measured {
     pub peak_db: f64,
     /// `peak_db - rms_db`: high for punchy/transient material, low for dense.
     pub crest_db: f64,
-    /// rms below [`SILENCE_DBFS`].
+    /// rms below [`SILENCE_DBFS`] (and no non-finite samples occurred).
     pub silent: bool,
+    /// Count of `NaN` or `±Inf` samples encountered in the buffer.
+    #[serde(default)]
+    pub non_finite_samples: usize,
 }
 
-/// Measure `mono` at `sample_rate`. Empty input is silent.
+fn clamp_finite(x: f64, lo: f64, hi: f64, fallback: f64) -> f64 {
+    if x.is_finite() {
+        x.clamp(lo, hi)
+    } else {
+        fallback
+    }
+}
+
+/// Measure `mono` at `sample_rate`. Empty input is silent. Non-finite samples
+/// (`NaN` / `±Inf`) are counted in `non_finite_samples`, never report
+/// `silent = true`, and every numeric field is clamped finite for JSON safety.
 pub fn measure(mono: &[f32], sample_rate: u32) -> Measured {
-    let (rms, peak) = loudness(mono);
+    let (rms, peak, non_finite_samples) = loudness(mono);
     let rms_db = db(rms);
     let peak_db = db(peak);
-    let silent = rms_db < SILENCE_DBFS;
-    if silent {
+    let crest_db = clamp_finite(peak_db - rms_db, 0.0, MAX_DBFS - MIN_DBFS, 0.0);
+    let silent = non_finite_samples == 0 && rms_db < SILENCE_DBFS;
+    if silent || sample_rate == 0 || (non_finite_samples == mono.len() && !mono.is_empty()) {
         return Measured {
             bands: [0.0; NB],
             pink: [0.0; NB],
@@ -57,8 +76,9 @@ pub fn measure(mono: &[f32], sample_rate: u32) -> Measured {
             centroid_hz: 0.0,
             rms_db,
             peak_db,
-            crest_db: peak_db - rms_db,
+            crest_db,
             silent,
+            non_finite_samples,
         };
     }
 
@@ -82,16 +102,25 @@ pub fn measure(mono: &[f32], sample_rate: u32) -> Measured {
     let mut scratch = vec![Complex::new(0.0f32, 0.0); fft.get_inplace_scratch_len()];
 
     // A short buffer is zero-padded to one frame; longer ones slide by HOP.
+    // Non-finite or extreme samples that could overflow f32 FFT butterflies are zeroed/clamped.
     let mut start = 0usize;
     loop {
         for (i, slot) in buf.iter_mut().enumerate() {
-            let s = mono.get(start + i).copied().unwrap_or(0.0);
+            let raw = mono.get(start + i).copied().unwrap_or(0.0);
+            let s = if raw.is_finite() {
+                raw.clamp(-1e15, 1e15)
+            } else {
+                0.0
+            };
             *slot = Complex::new(s * window[i], 0.0);
         }
         fft.process_with_scratch(&mut buf, &mut scratch);
         // Bins 1..N/2: skip DC, ignore the mirrored half.
         for (k, x) in buf.iter().enumerate().take(FRAME / 2).skip(1) {
             let p = f64::from(x.norm_sqr());
+            if !p.is_finite() || p <= 0.0 {
+                continue;
+            }
             let hz = k as f64 * bin_hz;
             bands[band_of(hz)] += p;
             weighted_hz += hz * p;
@@ -103,67 +132,87 @@ pub fn measure(mono: &[f32], sample_rate: u32) -> Measured {
         }
     }
 
-    if power > 0.0 {
+    if power.is_finite() && power > 0.0 {
         for b in &mut bands {
-            *b /= power;
+            *b = clamp_finite(*b / power, 0.0, 1.0, 0.0);
         }
+    } else {
+        bands = [0.0; NB];
     }
     let mut pink = [0.0f64; NB];
     for i in 0..NB {
         pink[i] = bands[i] / octaves(i);
     }
     let pink_sum: f64 = pink.iter().sum();
-    if pink_sum > 0.0 {
+    if pink_sum.is_finite() && pink_sum > 0.0 {
         for p in &mut pink {
-            *p /= pink_sum;
+            *p = clamp_finite(*p / pink_sum, 0.0, 1.0, 0.0);
         }
+    } else {
+        pink = [0.0; NB];
     }
     let loudest = pink.iter().copied().fold(0.0f64, f64::max);
     let mut level_db = [LEVEL_FLOOR_DB; NB];
-    if loudest > 0.0 {
+    if loudest.is_finite() && loudest > 0.0 {
         for i in 0..NB {
             if pink[i] > 0.0 {
-                level_db[i] = (10.0 * (pink[i] / loudest).log10()).max(LEVEL_FLOOR_DB);
+                let raw_db = 10.0 * (pink[i] / loudest).log10();
+                level_db[i] = clamp_finite(raw_db, LEVEL_FLOOR_DB, 0.0, LEVEL_FLOOR_DB);
             }
         }
     }
+    let centroid_hz = if power.is_finite() && power > 0.0 {
+        clamp_finite(weighted_hz / power, 0.0, f64::from(sample_rate), 0.0)
+    } else {
+        0.0
+    };
     Measured {
         bands,
         pink,
         level_db,
-        centroid_hz: if power > 0.0 {
-            weighted_hz / power
-        } else {
-            0.0
-        },
+        centroid_hz,
         rms_db,
         peak_db,
-        crest_db: peak_db - rms_db,
+        crest_db,
         silent,
+        non_finite_samples,
     }
 }
 
-/// `(rms, peak)` as linear amplitudes.
-fn loudness(mono: &[f32]) -> (f64, f64) {
+/// `(rms, peak, non_finite_samples)` with linear amplitudes over finite samples.
+fn loudness(mono: &[f32]) -> (f64, f64, usize) {
     if mono.is_empty() {
-        return (0.0, 0.0);
+        return (0.0, 0.0, 0);
     }
     let mut sq = 0.0f64;
     let mut peak = 0.0f64;
-    for &s in mono {
-        let s = f64::from(s);
+    let mut finite_count = 0usize;
+    let mut non_finite = 0usize;
+    for &raw in mono {
+        if !raw.is_finite() {
+            non_finite += 1;
+            continue;
+        }
+        finite_count += 1;
+        let s = f64::from(raw);
         sq += s * s;
         peak = peak.max(s.abs());
     }
-    ((sq / mono.len() as f64).sqrt(), peak)
+    if finite_count == 0 {
+        return (0.0, 0.0, non_finite);
+    }
+    let rms = (sq / finite_count as f64).sqrt();
+    (rms, peak, non_finite)
 }
 
-/// Linear amplitude → dBFS; digital silence reads as -inf clamped to -120.
+/// Linear amplitude → finite dBFS in [`MIN_DBFS`]..=[`MAX_DBFS`].
 pub fn db(amp: f64) -> f64 {
-    if amp <= 0.0 {
-        -120.0
+    if amp.is_nan() || amp <= 0.0 {
+        MIN_DBFS
+    } else if !amp.is_finite() {
+        MAX_DBFS
     } else {
-        (20.0 * amp.log10()).max(-120.0)
+        clamp_finite(20.0 * amp.log10(), MIN_DBFS, MAX_DBFS, MIN_DBFS)
     }
 }
 
@@ -262,5 +311,34 @@ mod tests {
         let meas = measure(&sine(110.0, 0.5), SR);
         assert_eq!(dominant_band(&pred), "bass", "{pred:?}");
         assert_eq!(dominant_band(&meas.bands), "bass", "{:?}", meas.bands);
+    }
+
+    #[test]
+    fn non_finite_samples_and_zero_sample_rate_stay_finite_and_not_silent() {
+        for bad in [
+            vec![f32::NAN; 512],
+            vec![f32::INFINITY, f32::NEG_INFINITY, 0.5, -0.5],
+            vec![0.0, f32::NAN, 0.0],
+        ] {
+            let m = measure(&bad, SR);
+            assert!(
+                !m.silent,
+                "non-finite buffer must never be flagged silent: {m:?}"
+            );
+            assert!(m.non_finite_samples > 0);
+            assert!(m.rms_db.is_finite());
+            assert!(m.peak_db.is_finite());
+            assert!(m.crest_db.is_finite());
+            assert!(m.centroid_hz.is_finite());
+            assert!(m.bands.iter().all(|x| x.is_finite()));
+            assert!(m.pink.iter().all(|x| x.is_finite()));
+            assert!(m.level_db.iter().all(|x| x.is_finite()));
+            assert!(serde_json::to_value(&m).is_ok());
+        }
+
+        let zero_sr = measure(&sine(440.0, 0.1), 0);
+        assert!(zero_sr.rms_db.is_finite());
+        assert_eq!(zero_sr.centroid_hz, 0.0);
+        assert!(serde_json::to_value(&zero_sr).is_ok());
     }
 }

@@ -27,6 +27,12 @@ pub struct SessionSnapshot {
     pub bpm: f64,
     pub messages: Vec<ChatMessage>,
     pub saved_at: chrono::DateTime<chrono::Utc>,
+    #[serde(default)]
+    pub show_path: Option<String>,
+    #[serde(default)]
+    pub show_text: Option<String>,
+    #[serde(default)]
+    pub show_dirty: bool,
 }
 
 fn snapshot_path(dir: &Path) -> PathBuf {
@@ -37,7 +43,7 @@ fn write_snapshot(dir: &Path, snap: &SessionSnapshot) -> std::io::Result<()> {
     crate::fs_util::write_json_atomic(&snapshot_path(dir), snap)
 }
 
-fn read_snapshot(dir: &Path) -> Option<SessionSnapshot> {
+pub(crate) fn load_snapshot(dir: &Path) -> Option<SessionSnapshot> {
     crate::fs_util::read_json(&snapshot_path(dir))
 }
 
@@ -47,6 +53,9 @@ fn read_snapshot(dir: &Path) -> Option<SessionSnapshot> {
 pub fn autosave_session(
     code: String,
     bpm: f64,
+    show_path: Option<String>,
+    show_text: Option<String>,
+    show_dirty: Option<bool>,
     state: State<'_, AppState>,
 ) -> Result<bool, String> {
     let now = Instant::now();
@@ -76,6 +85,9 @@ pub fn autosave_session(
         bpm,
         messages,
         saved_at: chrono::Utc::now(),
+        show_path,
+        show_text,
+        show_dirty: show_dirty.unwrap_or(false),
     };
 
     write_snapshot(&dir, &snap).map_err(|e| e.to_string())?;
@@ -87,7 +99,7 @@ pub fn autosave_session(
 #[tauri::command]
 pub fn restore_session(state: State<'_, AppState>) -> Option<SessionSnapshot> {
     let dir = state.app_data_dir()?;
-    let mut snap = read_snapshot(&dir)?;
+    let mut snap = load_snapshot(&dir)?;
 
     {
         let mut session = state.session.lock();
@@ -101,14 +113,19 @@ pub fn restore_session(state: State<'_, AppState>) -> Option<SessionSnapshot> {
             .and_then(|p| crate::files::read_file(p).ok());
         match saved {
             Some(doc) => {
+                state.authorize_read(&doc.path);
                 session.file_path = Some(doc.path);
                 session.last_saved_snapshot = Some(doc.code);
             }
             None => snap.file_path = None,
         }
-        if !snap.code.is_empty() {
-            session.current_pattern = Some(snap.code.clone());
+        session.record_baseline(&snap.code);
+        if snap.code.trim().is_empty() {
+            session.current_pattern = None;
         }
+    }
+    if let Some(show_path) = snap.show_path.as_deref().filter(|s| !s.is_empty()) {
+        state.authorize_read(Path::new(show_path));
     }
 
     Some(snap)
@@ -131,9 +148,12 @@ mod tests {
             bpm: 123.0,
             messages: vec![],
             saved_at: chrono::Utc::now(),
+            show_path: Some("/tmp/set.show.toml".to_string()),
+            show_text: Some("[show]\ntitle = \"Live\"\n".to_string()),
+            show_dirty: true,
         };
         write_snapshot(&dir, &snap).unwrap();
-        let back = read_snapshot(&dir).unwrap();
+        let back = load_snapshot(&dir).unwrap();
         assert_eq!(back.schema_version, SESSION_SCHEMA_VERSION);
         assert_eq!(back.bpm, 123.0);
         assert_eq!(back.code, "s(\"bd\")");
@@ -141,6 +161,26 @@ mod tests {
             back.file_path.unwrap().to_string_lossy(),
             "/tmp/foo.strudel"
         );
+        assert_eq!(back.show_path.as_deref(), Some("/tmp/set.show.toml"));
+        assert_eq!(
+            back.show_text.as_deref(),
+            Some("[show]\ntitle = \"Live\"\n")
+        );
+        assert!(back.show_dirty);
+
+        // Legacy snapshots without show_* fields still deserialize with defaults.
+        let legacy = serde_json::json!({
+            "schema_version": 1,
+            "file_path": null,
+            "code": "",
+            "bpm": 120.0,
+            "messages": [],
+            "saved_at": "2026-01-01T00:00:00Z"
+        });
+        let legacy_back: SessionSnapshot = serde_json::from_value(legacy).unwrap();
+        assert!(legacy_back.show_path.is_none());
+        assert!(legacy_back.show_text.is_none());
+        assert!(!legacy_back.show_dirty);
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -171,9 +211,12 @@ mod tests {
                 }],
             }],
             saved_at: chrono::Utc::now(),
+            show_path: None,
+            show_text: None,
+            show_dirty: false,
         };
         write_snapshot(&dir, &snap).unwrap();
-        let back = read_snapshot(&dir).unwrap();
+        let back = load_snapshot(&dir).unwrap();
         let t = &back.messages[0].tools[0];
         assert_eq!(t.outcome.category, Some(ToolCategory::InvalidCode));
         assert_eq!(t.outcome.text, "INVALID: x");

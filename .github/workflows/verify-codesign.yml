@@ -14,7 +14,7 @@ jobs:
     name: Smoke-test Azure Artifact Signing (Windows)
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Verify Entra OAuth, eas-codesigning RBAC, and Authenticode signing
         shell: pwsh
@@ -95,6 +95,10 @@ jobs:
           Invoke-WebRequest -MaximumRetryCount 5 -RetryIntervalSec 5 `
             -Uri 'https://github.com/Levminer/artifact-signing-cli/releases/download/0.11.0/artifact-signing-cli.exe' `
             -OutFile $cli
+          $cliSha256 = (Get-FileHash -Algorithm SHA256 $cli).Hash
+          if ($cliSha256 -ne 'DDC6F6EF68631BF367AD051D7D37109E58D46095406E1FBBA60D553B10F94393') {
+            throw "artifact-signing-cli.exe SHA256 mismatch: $cliSha256"
+          }
           & $cli --version
 
           $probe = Join-Path $env:RUNNER_TEMP 'cycletron-sign-probe.exe'

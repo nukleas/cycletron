@@ -98,7 +98,7 @@ export function installers(release) {
     const windowsSigned = compareVersions(release.version, '0.1.0-alpha.30') > 0;
     return [
         {os: 'mac', platform: 'macOS', label: 'Universal .dmg', asset: find(/\.dmg$/),
-            note: 'Intel and Apple Silicon. Signed and notarized. macOS 10.15 or newer.'},
+            note: 'Intel and Apple Silicon. Signed and notarized. macOS 13.3 or newer.'},
         {os: 'windows', platform: 'Windows', label: 'Installer .exe', asset: find(/-setup\.exe$/),
             note: windowsSigned
                 ? 'Windows 10 or 11 (64-bit). Authenticode-signed installer.'
@@ -106,7 +106,7 @@ export function installers(release) {
         {os: 'linux', platform: 'Linux', label: 'AppImage', asset: find(/\.AppImage$/),
             note: 'Runs on most distributions. Make it executable, then run it.'},
         {os: 'linux', platform: 'Linux', label: '.deb', asset: find(/\.deb$/),
-            note: 'Debian and Ubuntu. Needs libwebkit2gtk-4.1-0, libgtk-3-0 and libayatana-appindicator3-1.'},
+            note: 'Debian and Ubuntu. Needs libwebkit2gtk-4.1-0, libgtk-3-0, libayatana-appindicator3-1, libasound2, gstreamer1.0-plugins-base and gstreamer1.0-plugins-good.'},
         {os: 'linux', platform: 'Linux', label: '.rpm', asset: find(/\.rpm$/),
             note: 'Fedora, RHEL and openSUSE (64-bit).'},
     ].filter((i) => i.asset);

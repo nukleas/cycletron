@@ -110,6 +110,8 @@ interface LabeledSection {
     cycles: number;
 }
 
+const MAX_FORM_SLOTS = 4096;
+
 /**
  * The song form a `pickRestart` selector declares. A port of
  * `pickrestart_sections` in crates/cycletron-analysis/src/form.rs, which the
@@ -131,10 +133,21 @@ export function songForm(code: string): LabeledSection[] | null {
     const labels: string[] = [];
     for (const t of before.slice(open + 1, open + closeRel).split(/\s+/).filter(Boolean)) {
         const base = t.split(/[@*!(:]/)[0].trim();
+        if (!base || !/[A-Za-z]/.test(base)) continue;
         const i = t.search(/[!@]/);
-        const digits = i >= 0 ? t.slice(i + 1).match(/^\d+/)?.[0] : undefined;
-        const reps = i < 0 ? 1 : digits ? Number(digits) : t[i] === '!' ? 2 : 1;
-        if (base && /[A-Za-z]/.test(base)) for (let k = 0; k < reps; k++) labels.push(base);
+        let reps = 1;
+        if (i >= 0) {
+            const digits = t.slice(i + 1).match(/^\d+/)?.[0];
+            if (digits) {
+                const parsed = Number(digits);
+                if (!Number.isSafeInteger(parsed) || parsed > MAX_FORM_SLOTS) return null;
+                reps = parsed;
+            } else {
+                reps = t[i] === '!' ? 2 : 1;
+            }
+        }
+        if (labels.length + reps > MAX_FORM_SLOTS) return null;
+        for (let k = 0; k < reps; k++) labels.push(base);
     }
     if (labels.length < 2) return null;
 
@@ -149,7 +162,7 @@ export function songForm(code: string): LabeledSection[] | null {
         const end = rest.indexOf(')');
         if (end >= 0) {
             const n = Number(rest.slice(0, end).trim());
-            if (Number.isFinite(n) && n >= 1) slow = Math.round(n);
+            if (Number.isFinite(n) && n >= 1 && n <= MAX_FORM_SLOTS) slow = Math.round(n);
         }
     }
 

@@ -74,8 +74,33 @@ pub fn render_video(
     out: String,
     quality: Option<String>,
     size: Option<String>,
+    app_state: State<'_, crate::state::AppState>,
     state: State<'_, VideoState>,
 ) -> Result<(), String> {
+    if !show.to_ascii_lowercase().ends_with(".show.toml") {
+        return Err(format!("{show}: not a show file (*.show.toml)"));
+    }
+    let show_pb = PathBuf::from(&show);
+    let lib_root = app_state.library_root();
+    if !crate::library::within(&lib_root, &show_pb) && !app_state.is_read_authorized(&show_pb) {
+        return Err(format!(
+            "{}: open the show file first before rendering",
+            show_pb.display()
+        ));
+    }
+    let out_pb = PathBuf::from(&out);
+    if !out_pb
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("mp4"))
+    {
+        return Err("Rendered video output path must end in .mp4.".into());
+    }
+    if !crate::library::within(&lib_root, &out_pb) && !app_state.is_write_authorized(&out_pb) {
+        return Err("Choose the output video location in the Save dialog first.".into());
+    }
+    app_state.authorize_read(&out_pb);
+
     let mut running = state.running.lock();
     if running.is_some() {
         return Err("a video is already rendering".into());
@@ -88,6 +113,7 @@ pub fn render_video(
         out.clone(),
         "--progress".into(),
         "json".into(),
+        "--require-trusted-viz".into(),
     ];
     if let Some(q) = quality {
         args.extend(["--quality".into(), q]);
@@ -105,7 +131,7 @@ pub fn render_video(
     let cancelled = Arc::new(AtomicBool::new(false));
     *running = Some(Running {
         pid: child.id(),
-        out: PathBuf::from(&out),
+        out: out_pb.clone(),
         cancelled: cancelled.clone(),
     });
     drop(running);
@@ -114,14 +140,7 @@ pub fn render_video(
     let stderr = child.stderr.take().expect("piped");
     let (tail_tx, tail_rx) = mpsc::channel();
     std::thread::spawn(move || {
-        let mut tail = std::collections::VecDeque::with_capacity(STDERR_TAIL);
-        for line in BufReader::new(stderr).lines().map_while(Result::ok) {
-            if tail.len() == STDERR_TAIL {
-                tail.pop_front();
-            }
-            tail.push_back(line);
-        }
-        let _ = tail_tx.send(Vec::from(tail).join("\n"));
+        let _ = tail_tx.send(drain_stderr(stderr));
     });
     std::thread::spawn(move || {
         // The render's own ending, held back until the process is gone.
@@ -145,8 +164,12 @@ pub fn render_video(
             json!({"event": "cancelled"})
         } else {
             match (ending, status) {
-                (Some(e), Ok(s)) if e["event"] == "done" && s.success() => e,
-                (Some(e), _) if e["event"] == "error" => e,
+                (Some(e), Ok(s)) if e["event"] == "done" && s.success() => {
+                    app.state::<crate::state::AppState>()
+                        .authorize_read(&out_pb);
+                    e
+                }
+                (Some(e), _) if e["event"] == "error" => enrich_error_event(e, &stderr),
                 (_, Ok(s)) => {
                     json!({"event": "error", "message": failure(&format!("the render exited {s}"), &stderr)})
                 }
@@ -158,6 +181,49 @@ pub fn render_video(
         let _ = app.emit_to("main", "render-video", ending);
     });
     Ok(())
+}
+
+/// Drain `stderr` to EOF line-by-line via raw byte reads + lossy UTF-8 decoding
+/// so non-UTF-8 bytes from `ffmpeg` never stop pipe draining.
+fn drain_stderr<R: std::io::Read>(stderr: R) -> String {
+    let mut reader = BufReader::new(stderr);
+    let mut tail = std::collections::VecDeque::with_capacity(STDERR_TAIL);
+    let mut raw_buf = Vec::new();
+    loop {
+        raw_buf.clear();
+        match reader.read_until(b'\n', &mut raw_buf) {
+            Ok(0) | Err(_) => break,
+            Ok(_) => {
+                while matches!(raw_buf.last(), Some(b'\n' | b'\r')) {
+                    raw_buf.pop();
+                }
+                let line = String::from_utf8_lossy(&raw_buf).into_owned();
+                if tail.len() == STDERR_TAIL {
+                    tail.pop_front();
+                }
+                tail.push_back(line);
+            }
+        }
+    }
+    Vec::from(tail).join("\n")
+}
+
+fn enrich_error_event(mut event: Value, stderr: &str) -> Value {
+    let err_lines: Vec<&str> = stderr
+        .lines()
+        .map(str::trim_end)
+        .filter(|l| !l.trim().is_empty())
+        .collect();
+    if err_lines.is_empty() {
+        return event;
+    }
+    let tail_text = err_lines.join("\n");
+    if let Some(msg) = event.get("message").and_then(Value::as_str)
+        && !msg.contains(&tail_text)
+    {
+        event["message"] = Value::String(format!("{msg}\n{tail_text}"));
+    }
+    event
 }
 
 fn failure(what: &str, stderr: &str) -> String {
@@ -172,4 +238,37 @@ fn failure(what: &str, stderr: &str) -> String {
 #[tauri::command]
 pub fn cancel_render_video(state: State<'_, VideoState>) {
     state.cancel();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn drain_stderr_continues_past_non_utf8_bytes_and_keeps_tail() {
+        let mut raw = Vec::new();
+        raw.extend_from_slice(b"first line\n");
+        raw.extend_from_slice(&[0xff, 0xfe, b' ', b'b', b'a', b'd', b'\r', b'\n']);
+        for i in 0..15 {
+            raw.extend_from_slice(format!("ffmpeg error line {i}\n").as_bytes());
+        }
+        let drained = drain_stderr(&raw[..]);
+        let lines: Vec<&str> = drained.lines().collect();
+        assert_eq!(lines.len(), STDERR_TAIL);
+        assert_eq!(lines.last().copied(), Some("ffmpeg error line 14"));
+    }
+
+    #[test]
+    fn enrich_error_event_appends_ffmpeg_stderr_when_missing() {
+        let ev = json!({"event": "error", "message": "ffmpeg writer closed"});
+        let out = enrich_error_event(ev, "\n[libx264] height not divisible by 2\n");
+        assert_eq!(
+            out["message"].as_str(),
+            Some("ffmpeg writer closed\n[libx264] height not divisible by 2")
+        );
+
+        // Already present: no duplicate append.
+        let dup = enrich_error_event(out.clone(), "[libx264] height not divisible by 2");
+        assert_eq!(dup, out);
+    }
 }

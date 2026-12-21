@@ -524,10 +524,11 @@ export class SampleLoader {
         value: ManifestBankValue,
         fetchData: (path: string) => Promise<ArrayBuffer>,
     ): Promise<number> {
+        const isArrayBank = Array.isArray(value);
         const items: Array<{path: string; midiNote: number}> =
             typeof value === 'string'
                 ? [{path: value, midiNote: UNPITCHED}]
-                : Array.isArray(value)
+                : isArrayBank
                     ? value.map((path) => ({path, midiNote: UNPITCHED}))
                     : Object.entries(value).map(([note, path]) => ({
                         path,
@@ -557,11 +558,49 @@ export class SampleLoader {
             }),
         );
 
-        const valid = decoded.filter((x): x is DecodedSample => x !== null);
-        if (valid.length === 0) return 0;
-        this.audioManager.sendSampleBatch(valid);
-        console.log(`[SampleLoader] manifest bank "${bankName}": ${valid.length}/${items.length} samples`);
-        return valid.length;
+        const okCount = decoded.reduce((n, item) => n + (item !== null ? 1 : 0), 0);
+        if (okCount === 0) return 0;
+
+        let batch: DecodedSample[];
+        if (isArrayBank && okCount < decoded.length) {
+            // The engine assigns `:n` variant indices in commitBatch arrival order;
+            // insert a 1-sample silent placeholder for any failed array slot so
+            // subsequent variants keep their manifest `:n` indices.
+            batch = decoded.map((item) => item ?? {
+                name: bankName,
+                audioBuffer: this._silentPlaceholderBuffer(),
+                midiNote: UNPITCHED,
+                sampleIdx: 0,
+                loopStart: UNPITCHED,
+                loopEnd: 0,
+                keyRangeLow: 255,
+                keyRangeHigh: 255,
+                baseDetuneCents: NaN,
+            });
+        } else {
+            batch = decoded.filter((x): x is DecodedSample => x !== null);
+        }
+
+        this.audioManager.sendSampleBatch(batch);
+        console.log(`[SampleLoader] manifest bank "${bankName}": ${okCount}/${items.length} samples`);
+        return okCount;
+    }
+
+    private _silentPlaceholderBuffer(): AudioBuffer {
+        const rate = this.audioContext.sampleRate || 48_000;
+        if (typeof this.audioContext.createBuffer === 'function') {
+            return this.audioContext.createBuffer(1, 1, rate);
+        }
+        const silent = new Float32Array(1);
+        return {
+            numberOfChannels: 1,
+            length: 1,
+            sampleRate: rate,
+            duration: 1 / rate,
+            getChannelData: () => silent,
+            copyFromChannel: () => {},
+            copyToChannel: () => {},
+        } as unknown as AudioBuffer;
     }
 
     private async _loadKitBatch(

@@ -5,31 +5,36 @@ use cycletron_agent::types::*;
 /// native tool-call format — they print a ```json {"name":…,"arguments":…}```
 /// block instead. This rescues those. No-op if a native `ToolUse` is present or
 /// no recognisable tool call is in the text.
+///
+/// `iter` is a monotonic per-turn/iteration counter so recovered tool IDs
+/// (`txt-{iter}-{i}`) never collide across iterations or turns. Returns the
+/// recovered `(id, name, input)` tuples so the caller can emit `ToolCall` events.
 pub(super) fn recover_text_tool_calls(
     content: &mut Vec<ContentBlock>,
     tool_defs: &[ToolDefinition],
-) {
+    iter: usize,
+) -> Vec<(String, String, serde_json::Value)> {
     if content
         .iter()
         .any(|b| matches!(b, ContentBlock::ToolUse { .. }))
     {
-        return;
+        return Vec::new();
     }
     let known: std::collections::HashSet<&str> =
         tool_defs.iter().map(|t| t.name.as_str()).collect();
 
     let mut kept: Vec<ContentBlock> = Vec::new();
     let mut recovered: Vec<ContentBlock> = Vec::new();
+    let mut emitted: Vec<(String, String, serde_json::Value)> = Vec::new();
     for block in content.drain(..) {
         if let ContentBlock::Text { text } = &block {
             let calls = extract_tool_calls_from_text(text, &known);
             if !calls.is_empty() {
                 for (name, input) in calls {
-                    recovered.push(ContentBlock::ToolUse {
-                        id: format!("txt-{}", recovered.len()),
-                        name,
-                        input,
-                    });
+                    let i = recovered.len();
+                    let id = format!("txt-{iter}-{i}");
+                    emitted.push((id.clone(), name.clone(), input.clone()));
+                    recovered.push(ContentBlock::ToolUse { id, name, input });
                 }
                 continue; // drop the raw JSON text so the user doesn't see it
             }
@@ -38,6 +43,7 @@ pub(super) fn recover_text_tool_calls(
     }
     kept.append(&mut recovered);
     *content = kept;
+    emitted
 }
 
 /// Pull `{name, arguments}`-shaped tool calls out of free text — tolerant of code
@@ -140,12 +146,17 @@ mod recovery_tests {
         let mut content = vec![ContentBlock::Text {
             text: text.to_string(),
         }];
-        recover_text_tool_calls(&mut content, defs());
+        let recovered = recover_text_tool_calls(&mut content, defs(), 0);
+        assert_eq!(recovered.len(), 1);
+        assert_eq!(recovered[0].0, "txt-0-0");
         let call = content.iter().find_map(|b| match b {
-            ContentBlock::ToolUse { name, input, .. } => Some((name.clone(), input.clone())),
+            ContentBlock::ToolUse { id, name, input } => {
+                Some((id.clone(), name.clone(), input.clone()))
+            }
             _ => None,
         });
-        let (name, input) = call.expect("should recover a tool call");
+        let (id, name, input) = call.expect("should recover a tool call");
+        assert_eq!(id, "txt-0-0");
         assert_eq!(name, "play_pattern");
         assert_eq!(input["code"], "s(\"bd*4\")");
     }
@@ -157,10 +168,10 @@ mod recovery_tests {
         let mut content = vec![ContentBlock::Text {
             text: text.to_string(),
         }];
-        recover_text_tool_calls(&mut content, defs());
+        recover_text_tool_calls(&mut content, defs(), 3);
         let ok = content.iter().any(|b| {
-            matches!(b, ContentBlock::ToolUse { name, input, .. }
-            if name == "save_current_as" && input["name"] == "dub")
+            matches!(b, ContentBlock::ToolUse { id, name, input }
+            if id == "txt-3-0" && name == "save_current_as" && input["name"] == "dub")
         });
         assert!(ok, "got: {content:?}");
     }
@@ -171,7 +182,7 @@ mod recovery_tests {
         let mut prose = vec![ContentBlock::Text {
             text: "Here's a nice house groove!".into(),
         }];
-        recover_text_tool_calls(&mut prose, defs());
+        recover_text_tool_calls(&mut prose, defs(), 0);
         assert!(
             !prose
                 .iter()
@@ -181,7 +192,7 @@ mod recovery_tests {
         let mut bogus = vec![ContentBlock::Text {
             text: r#"{"name": "delete_everything", "arguments": {}}"#.into(),
         }];
-        recover_text_tool_calls(&mut bogus, defs());
+        recover_text_tool_calls(&mut bogus, defs(), 1);
         assert!(
             !bogus
                 .iter()

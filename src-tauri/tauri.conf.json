@@ -35,8 +35,8 @@
     "security": {
       "csp": {
         "default-src": "'self' customprotocol: asset: http://asset.localhost http://ipc.localhost",
-        "connect-src": "ipc: http://ipc.localhost http://127.0.0.1:* http://localhost:* ws://127.0.0.1:* ws://localhost:*",
-        "script-src": "'self' blob: 'unsafe-eval' 'wasm-unsafe-eval'",
+        "connect-src": "ipc: http://ipc.localhost http://127.0.0.1:* http://localhost:* ws://127.0.0.1:* ws://localhost:* https://felixroos.github.io https://raw.githubusercontent.com",
+        "script-src": "'self' blob: 'wasm-unsafe-eval' 'sha256-aNIK0Qlr8hiEnP7E3V4RKVjFaIFCPFAs7jEIe0QTjdQ='",
         "style-src": "'self' 'unsafe-inline'",
         "img-src": "'self' asset: http://asset.localhost data: blob:",
         "media-src": "'self' asset: http://asset.localhost blob: data:",
@@ -59,7 +59,11 @@
     "resources": {
       "../ui/public/cycletron.strudel.json": "cycletron.strudel.json",
       "../ui/public/samples/": "samples/",
-      "../ui/public/machines/": "machines/"
+      "../ui/public/machines/": "machines/",
+      "../LICENSE": "LICENSE",
+      "../NOTICE": "NOTICE",
+      "../ATTRIBUTION.md": "ATTRIBUTION.md",
+      "../licenses/": "licenses/"
     },
     "category": "Music",
     "license": "AGPL-3.0-or-later",
@@ -103,7 +107,10 @@
         "depends": [
           "libwebkit2gtk-4.1-0",
           "libgtk-3-0",
-          "libayatana-appindicator3-1"
+          "libayatana-appindicator3-1",
+          "libasound2t64 | libasound2",
+          "gstreamer1.0-plugins-base",
+          "gstreamer1.0-pipewire | gstreamer1.0-pulseaudio | gstreamer1.0-alsa"
         ]
       }
     },

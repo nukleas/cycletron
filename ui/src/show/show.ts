@@ -515,7 +515,12 @@ function positiveInt(v: unknown, at: string): number {
 function size(v: unknown, at: string): {width: number; height: number} {
     const m = /^([1-9]\d*)x([1-9]\d*)$/.exec(str(v, at));
     if (!m) throw new ShowError(at, `expected WIDTHxHEIGHT, like "1920x1080"`);
-    return {width: Number(m[1]), height: Number(m[2])};
+    const width = Number(m[1]);
+    const height = Number(m[2]);
+    if (width % 2 !== 0 || height % 2 !== 0) {
+        throw new ShowError(at, `expected even pixel dimensions, like "1920x1080", not "${width}x${height}"`);
+    }
+    return {width, height};
 }
 
 function modeId(v: unknown, at: string, ctx: ShowContext): string {

@@ -1888,6 +1888,9 @@ struct ParsedPitch {
 
 /// Parse a concrete Western pitch (`c4`, `F#3`, `bb2`, `C-1`) into MIDI (0..=127).
 fn parse_western_pitch(tok: &str) -> Option<ParsedPitch> {
+    if !tok.is_ascii() {
+        return None;
+    }
     let bytes = tok.as_bytes();
     if bytes.len() < 2 || bytes.len() > 4 {
         return None;
@@ -2393,7 +2396,8 @@ fn collect_string_literals(code: &str, comments: &[(usize, usize)]) -> Vec<StrLi
 }
 
 fn is_pick_selector(code: &str, quote_end: usize) -> bool {
-    let tail = &code[quote_end..code.len().min(quote_end + 80)];
+    let end = code.floor_char_boundary(code.len().min(quote_end.saturating_add(80)));
+    let tail = &code[quote_end..end];
     [
         ".pickRestart(",
         ".pick(",
@@ -2421,9 +2425,10 @@ fn enclosing_call_name(code: &str, quote_start: usize) -> Option<String> {
     let before = before.strip_suffix('(')?.trim_end();
     let end = before.len();
     let start = before
-        .rfind(|c: char| !c.is_ascii_alphanumeric() && c != '_')
-        .map(|i| i + 1)
-        .unwrap_or(0);
+        .char_indices()
+        .rev()
+        .find(|&(_, c)| !c.is_ascii_alphanumeric() && c != '_')
+        .map_or(0, |(i, c)| i + c.len_utf8());
     (start < end).then(|| before[start..end].to_string())
 }
 
@@ -3302,5 +3307,35 @@ mod tests {
             simplified_count > 0,
             "expected at least one corpus simplification"
         );
+    }
+
+    #[test]
+    fn multibyte_utf8_at_char_boundaries_never_panics() {
+        let def = SimplifyOptions::all();
+        // 2-byte (ø), 3-byte (—, “”), and 4-byte (🎵) characters straddling
+        // offset +80 after a closing quote in `is_pick_selector`.
+        for glyph in ["ø", "—", "“", "🎵"] {
+            for pad in 74..=84 {
+                let filler = " ".repeat(pad);
+                let src = format!("s(\"bd bd bd bd\"){filler}// {glyph} comment\n");
+                let out = simplify_source(&src, &def);
+                assert!(out.contains("s(\"bd*4\")"), "failed for {glyph} pad={pad}");
+            }
+        }
+
+        // Multi-byte characters immediately preceding `(` or the callee name
+        // in `enclosing_call_name`.
+        for prefix in [
+            "// —\ns(\"bd bd bd bd\")",
+            "/* ø */note(\"c4 c4 c4 g4\")",
+            "—s(\"bd bd bd bd\")",
+            "ønote(\"c4 c4 c4 g4\")",
+            "“s(\"bd bd bd bd\")",
+            "🎵s(\"bd bd bd bd\")",
+            "sø(\"bd bd bd bd\")",
+        ] {
+            let _ = find_simplifications(prefix, &def);
+            let _ = simplify_source(prefix, &def);
+        }
     }
 }

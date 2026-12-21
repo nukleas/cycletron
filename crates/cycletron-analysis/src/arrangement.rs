@@ -120,7 +120,9 @@ pub fn analyze(ev: &crate::Evaluated) -> ArrangementAnalysis {
     // authoritative length for section-based / cover songs, where the onset
     // fingerprint (`smallest_period`) often won't find a clean repeat inside the
     // scan window. It wins over fingerprint detection below.
-    let pick_total = labeled.as_ref().map(|(labels, n)| labels.len() * n);
+    let pick_total = labeled
+        .as_ref()
+        .map(|(labels, n)| labels.len().saturating_mul(*n));
 
     if let Some((labels, n)) = labeled {
         let mut start = 0usize;
@@ -130,7 +132,7 @@ pub fn analyze(ev: &crate::Evaluated) -> ArrangementAnalysis {
             while j < labels.len() && labels[j] == labels[i] {
                 j += 1;
             }
-            let cycles = (j - i) * n;
+            let cycles = (j - i).saturating_mul(n);
             let end = start + cycles - 1;
             let last = end.min(window - 1);
             let mut set: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();

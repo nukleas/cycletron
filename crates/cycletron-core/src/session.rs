@@ -21,6 +21,8 @@ pub struct Session {
     history_index: Option<usize>,
 }
 
+const MAX_HISTORY: usize = 256;
+
 impl Session {
     pub fn new(default_tempo: f64) -> Self {
         Self {
@@ -45,10 +47,14 @@ impl Session {
 
     /// Load external code into the session as the current buffer.
     /// `path` is set when the code comes from a file (so Save reuses it).
+    /// Resets the undo/redo stack and seeds `code` as the initial baseline so
+    /// undo cannot restore a previous file's pattern.
     pub fn load_code(&mut self, code: String, path: Option<PathBuf>) {
         self.file_path = path;
         self.last_saved_snapshot = Some(code.clone());
-        self.current_pattern = Some(code);
+        self.history.clear();
+        self.history_index = None;
+        self.record_baseline(&code);
     }
 
     /// Reset to a blank in-memory buffer with no backing file.
@@ -58,6 +64,30 @@ impl Session {
         self.current_pattern = None;
         self.history.clear();
         self.history_index = None;
+    }
+
+    /// Record the current editor text on the undo stack if it differs from the
+    /// active history entry, truncating any forward redo branch.
+    pub fn record_baseline(&mut self, code: &str) {
+        let matches_active = self
+            .history_index
+            .and_then(|i| self.history.get(i))
+            .map(String::as_str)
+            == Some(code);
+        if !matches_active {
+            if let Some(idx) = self.history_index {
+                self.history.truncate(idx + 1);
+            } else {
+                self.history.clear();
+            }
+            self.history.push(code.to_string());
+            if self.history.len() > MAX_HISTORY {
+                let excess = self.history.len() - MAX_HISTORY;
+                self.history.drain(..excess);
+            }
+            self.history_index = Some(self.history.len() - 1);
+        }
+        self.current_pattern = Some(code.to_string());
     }
 
     pub fn add_user_message(&mut self, content: String) -> &ChatMessage {
@@ -109,8 +139,14 @@ impl Session {
     pub fn set_pattern(&mut self, code: String) {
         if let Some(idx) = self.history_index {
             self.history.truncate(idx + 1);
+        } else {
+            self.history.clear();
         }
         self.history.push(code.clone());
+        if self.history.len() > MAX_HISTORY {
+            let excess = self.history.len() - MAX_HISTORY;
+            self.history.drain(..excess);
+        }
         self.history_index = Some(self.history.len() - 1);
         self.current_pattern = Some(code);
     }
@@ -168,6 +204,49 @@ mod tests {
 
         s.new_file();
         assert!(s.current_pattern.is_none());
+        assert!(s.undo().is_none());
+    }
+
+    #[test]
+    fn record_baseline_preserves_empty_and_manual_edits() {
+        let mut s = Session::new(120.0);
+        // Empty initial buffer before first AI edit.
+        s.record_baseline("");
+        s.set_pattern("s(\"bd*4\")".into());
+        assert_eq!(s.undo(), Some(""));
+        assert!(s.undo().is_none());
+        assert_eq!(s.redo(), Some("s(\"bd*4\")"));
+
+        // Duplicate record_baseline is a no-op on history.
+        s.record_baseline("s(\"bd*4\")");
+        assert_eq!(s.undo(), Some(""));
+        assert_eq!(s.redo(), Some("s(\"bd*4\")"));
+
+        // Manual edit U1 between AI edits A1 and A2: Undo after A2 restores U1.
+        s.record_baseline("s(\"bd*4, hh*8\")");
+        s.set_pattern("s(\"bd*4, hh*8, cp*2\")".into());
+        assert_eq!(s.undo(), Some("s(\"bd*4, hh*8\")"));
+        assert_eq!(s.undo(), Some("s(\"bd*4\")"));
+        assert_eq!(s.undo(), Some(""));
+    }
+
+    #[test]
+    fn load_code_resets_history_across_file_switches() {
+        let mut s = Session::new(120.0);
+        s.load_code("s(\"bd\")".into(), Some(PathBuf::from("one.strudel")));
+        s.set_pattern("s(\"bd sd\")".into());
+        assert_eq!(s.current_pattern.as_deref(), Some("s(\"bd sd\")"));
+
+        // Switching to a second file drops the first file's undo stack.
+        s.load_code("note(\"c3\")".into(), Some(PathBuf::from("two.strudel")));
+        assert!(s.undo().is_none());
+        assert!(s.redo().is_none());
+        assert_eq!(s.current_pattern.as_deref(), Some("note(\"c3\")"));
+
+        // Subsequent AI edit on the newly loaded file undoes back to its loaded text.
+        s.record_baseline("note(\"c3\")");
+        s.set_pattern("note(\"c3 e3\")".into());
+        assert_eq!(s.undo(), Some("note(\"c3\")"));
         assert!(s.undo().is_none());
     }
 }

@@ -9,13 +9,17 @@ use crate::library;
 use crate::sounds::{DEFAULT_DRUMS, MACHINE_KITS, PERCUSSION};
 use crate::state::AppState;
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 use tauri::State;
 
 pub const PACKS_DIR: &str = "Packs";
 const ENABLED_FILE: &str = "enabled.json";
+const TRUSTED_VIZ_FILE: &str = "trusted-viz-packs.json";
+const UNBUILT_VIZ_SENTINEL: &str = "unbuilt";
+const MAX_SHOW_PACK_ANCESTORS: usize = 3;
 pub(crate) const MANIFEST: &str = "pack.json";
 
 // --- on-disk shapes -------------------------------------------------------
@@ -78,6 +82,7 @@ pub struct PackSummary {
     pub songs: Vec<String>,
     pub shows: Vec<String>,
     pub enabled: bool,
+    pub viz_trusted: bool,
     pub path: String,
 }
 
@@ -315,6 +320,104 @@ pub(crate) fn viz_entries(dir: &Path, m: &PackManifest) -> Vec<VizEntry> {
     out
 }
 
+/// Content digest over every built `viz/*/dist/index.js` entry in deterministic
+/// sorted order. Returns `None` when `m.viz` is empty, or an unmatchable
+/// sentinel when any declared visualizer entry is missing or unbuilt.
+pub(crate) fn pack_viz_digest(dir: &Path, m: &PackManifest) -> Option<String> {
+    if m.viz.is_empty() {
+        return None;
+    }
+    let mut entries = viz_entries(dir, m);
+    if entries.len() != m.viz.len() || entries.iter().any(|v| !v.built) {
+        return Some(UNBUILT_VIZ_SENTINEL.to_string());
+    }
+    entries.sort_by(|a, b| a.id.cmp(&b.id).then_with(|| a.dir.cmp(&b.dir)));
+    let mut hasher = Sha256::new();
+    for entry in &entries {
+        let js_path = Path::new(&entry.dir).join("dist").join("index.js");
+        if !library::within(dir, &js_path) {
+            return Some(UNBUILT_VIZ_SENTINEL.to_string());
+        }
+        let Ok(bytes) = fs::read(&js_path) else {
+            return Some(UNBUILT_VIZ_SENTINEL.to_string());
+        };
+        hasher.update((entry.id.len() as u64).to_le_bytes());
+        hasher.update(entry.id.as_bytes());
+        hasher.update((bytes.len() as u64).to_le_bytes());
+        hasher.update(&bytes);
+    }
+    let digest = hasher.finalize();
+    Some(digest.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+fn read_trusted_viz(app_data_dir: &Path) -> BTreeMap<String, String> {
+    crate::fs_util::read_json(&app_data_dir.join(TRUSTED_VIZ_FILE)).unwrap_or_default()
+}
+
+pub(crate) fn is_viz_trusted(app_data_dir: Option<&Path>, dir: &Path, m: &PackManifest) -> bool {
+    if m.viz.is_empty() {
+        return true;
+    }
+    let Some(app_data_dir) = app_data_dir else {
+        return false;
+    };
+    let Some(digest) = pack_viz_digest(dir, m) else {
+        return true;
+    };
+    if digest == UNBUILT_VIZ_SENTINEL {
+        return false;
+    }
+    read_trusted_viz(app_data_dir)
+        .get(&m.id)
+        .is_some_and(|recorded| recorded == &digest)
+}
+
+pub(crate) fn record_viz_trust(
+    app_data_dir: Option<&Path>,
+    dir: &Path,
+    m: &PackManifest,
+) -> Result<(), String> {
+    if m.viz.is_empty() {
+        return Ok(());
+    }
+    let app_data_dir = app_data_dir.ok_or_else(|| "app data dir not initialized".to_string())?;
+    let Some(digest) = pack_viz_digest(dir, m) else {
+        return Ok(());
+    };
+    if digest == UNBUILT_VIZ_SENTINEL {
+        return Err(format!(
+            "Visualizer pack '{}' is not built (missing dist/index.js).",
+            m.id
+        ));
+    }
+    let mut trusted = read_trusted_viz(app_data_dir);
+    trusted.insert(m.id.clone(), digest);
+    let path = app_data_dir.join(TRUSTED_VIZ_FILE);
+    crate::fs_util::write_json_atomic(&path, &trusted)
+        .map_err(|e| format!("write {}: {e}", path.display()))
+}
+
+/// Find the pack enclosing `show` by walking at most 3 parent directories above
+/// `show` (for example `<pack>/shows/sub/foo.show.toml`), refusing filesystem
+/// roots and verifying `library::within(pack_dir, show)`.
+pub(crate) fn find_show_pack(show: &Path) -> Result<Option<(PathBuf, PackManifest)>, String> {
+    let mut dir = show.parent();
+    for _ in 0..MAX_SHOW_PACK_ANCESTORS {
+        let Some(d) = dir else { break };
+        if d.parent().is_none() {
+            break;
+        }
+        if d.join(MANIFEST).is_file() {
+            if !library::within(d, show) {
+                return Ok(None);
+            }
+            return Ok(Some((d.to_path_buf(), parse_manifest(d)?)));
+        }
+        dir = d.parent();
+    }
+    Ok(None)
+}
+
 /// Copy a folder, skipping dot files and symlinks. Returns files and bytes copied.
 pub(crate) fn copy_dir_all(src: &Path, dest: &Path) -> Result<(usize, u64), String> {
     copy_dir_bounded(src, dest, 0)
@@ -480,8 +583,10 @@ pub fn list_packs(state: State<'_, AppState>) -> Result<Vec<PackSummary>, String
     let packs = ensured_packs_root(&state);
     let enabled: HashSet<String> = read_enabled(&packs).enabled.into_iter().collect();
     let mut out = Vec::new();
+    let app_data = state.app_data_dir();
     for (dir, m) in scan_installed(&packs) {
         let viz = viz_entries(&dir, &m);
+        let viz_trusted = is_viz_trusted(app_data.as_deref(), &dir, &m);
         out.push(PackSummary {
             id: m.id.clone(),
             name: m.name,
@@ -509,6 +614,7 @@ pub fn list_packs(state: State<'_, AppState>) -> Result<Vec<PackSummary>, String
             songs: m.songs,
             shows: m.shows,
             enabled: enabled.contains(&m.id),
+            viz_trusted,
             path: dir.to_string_lossy().into_owned(),
         });
     }
@@ -516,12 +622,16 @@ pub fn list_packs(state: State<'_, AppState>) -> Result<Vec<PackSummary>, String
 }
 
 #[tauri::command]
-pub fn enable_pack(id: String, state: State<'_, AppState>) -> Result<PackLoadResult, String> {
+pub fn enable_pack(
+    id: String,
+    trust_viz: Option<bool>,
+    state: State<'_, AppState>,
+) -> Result<PackLoadResult, String> {
     if !is_valid_pack_id(&id) {
         return Err(format!("invalid pack id {id:?}"));
     }
     let packs = packs_root(&state.library_root());
-    enable_pack_inner(&packs, &id)
+    enable_pack_with_trust(&packs, &id, trust_viz, state.app_data_dir().as_deref())
 }
 
 #[tauri::command]
@@ -691,12 +801,45 @@ pub(crate) fn copy_file(src: &Path, dest: &Path) -> Result<u64, String> {
     }
     fs::copy(src, dest).map_err(|e| format!("copy {} → {}: {e}", src.display(), dest.display()))
 }
+pub(crate) fn enable_pack_with_trust(
+    packs: &Path,
+    id: &str,
+    trust_viz: Option<bool>,
+    app_data_dir: Option<&Path>,
+) -> Result<PackLoadResult, String> {
+    let dir = packs.join(id);
+    if !dir.is_dir() {
+        return Err(format!("pack not installed: {id}"));
+    }
+    let m = load_manifest(&dir)?;
+    if !m.viz.is_empty() {
+        if trust_viz == Some(true) {
+            record_viz_trust(app_data_dir, &dir, &m)?;
+        } else if !is_viz_trusted(app_data_dir, &dir, &m) {
+            return Err(
+                "Visualizer pack contains executable code and requires explicit confirmation."
+                    .into(),
+            );
+        }
+    }
+    enable_pack_manifest(packs, id, &dir, &m)
+}
+
 pub(crate) fn enable_pack_inner(packs: &Path, id: &str) -> Result<PackLoadResult, String> {
     let dir = packs.join(id);
     if !dir.is_dir() {
         return Err(format!("pack not installed: {id}"));
     }
     let m = load_manifest(&dir)?;
+    enable_pack_manifest(packs, id, &dir, &m)
+}
+
+fn enable_pack_manifest(
+    packs: &Path,
+    id: &str,
+    dir: &Path,
+    m: &PackManifest,
+) -> Result<PackLoadResult, String> {
     // A pack without sample banks enables as a unit of visualizers, songs and shows.
     let load = if m.banks.is_empty() {
         PackLoadResult {
@@ -705,7 +848,7 @@ pub(crate) fn enable_pack_inner(packs: &Path, id: &str) -> Result<PackLoadResult
             skipped: Vec::new(),
         }
     } else {
-        resolve_load(&dir, &m)?
+        resolve_load(dir, m)?
     };
     let mut en = read_enabled(packs);
     if !en.enabled.iter().any(|e| e == id) {
@@ -982,5 +1125,77 @@ mod tests {
 
         let _ = fs::remove_dir_all(&src);
         let _ = fs::remove_dir_all(&lib);
+    }
+
+    #[test]
+    fn viz_trust_hashes_built_js_and_invalidates_on_modification() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path().join("app_data");
+        let packs = tmp.path().join("Packs");
+        fs::create_dir_all(&data_dir).unwrap();
+        let dir = packs.join("neon-viz");
+        fs::create_dir_all(dir.join("viz/glow/dist")).unwrap();
+        fs::write(
+            dir.join("pack.json"),
+            r#"{
+                "schema": 1, "id": "neon-viz", "name": "Neon Viz", "version": "0.1.0",
+                "license": "MIT", "viz": ["viz/glow"]
+            }"#,
+        )
+        .unwrap();
+        fs::write(
+            dir.join("viz/glow/pack.json"),
+            r#"{"id": "demo/glow", "modes": ["glow"]}"#,
+        )
+        .unwrap();
+        let js = dir.join("viz/glow/dist/index.js");
+        fs::write(&js, "export default { version: 1 };").unwrap();
+
+        let m = load_manifest(&dir).unwrap();
+        assert!(!is_viz_trusted(Some(&data_dir), &dir, &m));
+
+        // Enabling without trust_viz = Some(true) is refused.
+        let err = enable_pack_with_trust(&packs, "neon-viz", None, Some(&data_dir)).unwrap_err();
+        assert!(err.contains("requires explicit confirmation"), "{err}");
+        assert!(read_enabled(&packs).enabled.is_empty());
+
+        // Enabling with trust_viz = Some(true) records the SHA-256 digest and enables.
+        enable_pack_with_trust(&packs, "neon-viz", Some(true), Some(&data_dir)).unwrap();
+        assert!(is_viz_trusted(Some(&data_dir), &dir, &m));
+
+        // Re-enabling an unmodified pack does not require re-confirming.
+        enable_pack_with_trust(&packs, "neon-viz", None, Some(&data_dir)).unwrap();
+
+        // Mutating dist/index.js changes the digest and revokes trust.
+        fs::write(&js, "export default { version: 2, pwn: true };").unwrap();
+        assert!(!is_viz_trusted(Some(&data_dir), &dir, &m));
+        let err2 = enable_pack_with_trust(&packs, "neon-viz", None, Some(&data_dir)).unwrap_err();
+        assert!(err2.contains("requires explicit confirmation"), "{err2}");
+    }
+
+    #[test]
+    fn find_show_pack_bounds_ancestor_walk_to_three_levels() {
+        let tmp = tempfile::tempdir().unwrap();
+        let pack = tmp.path().join("my-pack");
+        fs::create_dir_all(pack.join("shows/sub/deep")).unwrap();
+        fs::write(
+            pack.join("pack.json"),
+            r#"{"schema": 1, "id": "my-pack", "name": "My Pack", "version": "0.1.0", "license": "MIT", "shows": ["shows/a.show.toml"]}"#,
+        )
+        .unwrap();
+
+        let lvl2 = pack.join("shows/a.show.toml");
+        let lvl3 = pack.join("shows/sub/b.show.toml");
+        let lvl4 = pack.join("shows/sub/deep/c.show.toml");
+        fs::write(&lvl2, "[show]\n").unwrap();
+        fs::write(&lvl3, "[show]\n").unwrap();
+        fs::write(&lvl4, "[show]\n").unwrap();
+
+        assert_eq!(find_show_pack(&lvl2).unwrap().unwrap().1.id, "my-pack");
+        assert_eq!(find_show_pack(&lvl3).unwrap().unwrap().1.id, "my-pack");
+        assert!(
+            find_show_pack(&lvl4).unwrap().is_none(),
+            "4 levels above show must not match an ancestor pack.json"
+        );
     }
 }

@@ -160,12 +160,19 @@ class MidiMonitor {
         gain.connect(performanceOutput(ctx));
 
         const sources: AudioScheduledSourceNode[] = [];
+        let remaining = voice.detune.length;
         for (const cents of voice.detune) {
             const osc = ctx.createOscillator();
             osc.type = voice.type;
             osc.frequency.value = freq;
             osc.detune.value = cents;
             osc.connect(gain);
+            osc.onended = () => {
+                try { osc.disconnect(); } catch { /* already gone */ }
+                if (--remaining <= 0) {
+                    try { gain.disconnect(); } catch { /* already gone */ }
+                }
+            };
             osc.start(now);
             sources.push(osc);
         }

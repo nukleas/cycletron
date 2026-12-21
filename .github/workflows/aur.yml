@@ -28,6 +28,9 @@ concurrency:
   group: aur
   cancel-in-progress: false
 
+permissions:
+  contents: read
+
 jobs:
   publish:
     name: Publish cycletron-bin
@@ -42,7 +45,7 @@ jobs:
       - name: Arch prerequisites
         run: pacman -Syu --noconfirm --needed git openssh curl github-cli
 
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Stamp the PKGBUILD from the published release
         run: |

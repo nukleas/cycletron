@@ -112,23 +112,37 @@ pub fn export(
         .and_then(|b| b.parse().ok());
     let bpm = resolve_tempo(tempo, fm_bpm);
     let cycle_secs = 240.0 / bpm;
-    let form = pickrestart_sections(code);
-    let seconds = opts.seconds.unwrap_or_else(|| {
-        let cycles = form
-            .as_ref()
-            .and_then(|f| f.last())
-            .map_or(DEFAULT_CYCLES, |s| (s.end_cycle() + 1) * opts.passes);
-        cycles as f64 * cycle_secs
-    });
-    if seconds <= 0.0 {
-        return Err("seconds must be positive".into());
+    if let Some(s) = opts.seconds
+        && !(s.is_finite() && s > 0.0)
+    {
+        return Err("seconds must be a finite positive number".into());
     }
-    let cycles = (seconds / cycle_secs).ceil() as usize;
-    if cycles > MAX_ANALYSIS_CYCLES {
+    let form = pickrestart_sections(code);
+    let seconds = match opts.seconds {
+        Some(s) => s,
+        None => {
+            let cycles = form
+                .as_ref()
+                .and_then(|f| f.last())
+                .map_or(Ok(DEFAULT_CYCLES), |s| {
+                    s.end_cycle()
+                        .checked_add(1)
+                        .and_then(|c| c.checked_mul(opts.passes))
+                        .ok_or_else(|| "arrangement cycle count overflowed".to_string())
+                })?;
+            cycles as f64 * cycle_secs
+        }
+    };
+    if !(seconds.is_finite() && seconds > 0.0) {
+        return Err("seconds must be a finite positive number".into());
+    }
+    let cycles_f = (seconds / cycle_secs).ceil();
+    if !cycles_f.is_finite() || cycles_f > MAX_ANALYSIS_CYCLES as f64 {
         return Err(format!(
-            "{seconds:.0}s is {cycles} cycles; events are digested for at most {MAX_ANALYSIS_CYCLES} (use --seconds)"
+            "{seconds:.0}s exceeds the {MAX_ANALYSIS_CYCLES}-cycle export limit (use --seconds)"
         ));
     }
+    let cycles = (cycles_f as usize).max(1);
     let duration_ns = (seconds * NANOS).round() as u64;
     let to_ns = |cycles: f64| (cycles * cycle_secs * NANOS).round() as u64;
 
@@ -202,4 +216,40 @@ pub fn export(
         clipped: pcm.clipped,
         dir: out_dir.to_path_buf(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::cycletron_set;
+
+    #[test]
+    fn export_rejects_non_finite_or_overflowing_options() {
+        let tmp = std::env::temp_dir().join(format!("cycletron-perf-test-{}", std::process::id()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let song = tmp.join("song.strudel");
+        std::fs::write(
+            &song,
+            "\"<intro@4 drop@4>\".pickRestart({ intro: s(\"bd\"), drop: s(\"hh\") })\n",
+        )
+        .unwrap();
+        let out = tmp.join("out");
+        let set = cycletron_set();
+
+        for bad_s in [0.0, -5.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let opts = Options {
+                passes: 1,
+                seconds: Some(bad_s),
+            };
+            assert!(export(&song, &out, &opts, &set).is_err());
+        }
+
+        let overflow_opts = Options {
+            passes: usize::MAX,
+            seconds: None,
+        };
+        assert!(export(&song, &out, &overflow_opts, &set).is_err());
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
 }

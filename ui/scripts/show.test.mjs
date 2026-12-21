@@ -243,6 +243,9 @@ test('defaults are checked even when every song overrides them', () => {
     const fails = (text, path) => assert.throws(() => parseShow(text, CTX), (e) => e instanceof ShowError && e.message.startsWith(path));
     fails('[defaults]\ngain_db = "loud"\n[[song]]\nsource = "a"\nmode = "tunnel"\ngain_db = 3\n', 'defaults.gain_db: expected a number');
     fails('[show]\nsize = "0x0"\n[[song]]\nsource = "a"\nmode = "tunnel"\n', 'show.size: expected WIDTHxHEIGHT');
+    fails('[show]\nsize = "1921x1080"\n[[song]]\nsource = "a"\nmode = "tunnel"\n', 'show.size: expected even pixel dimensions');
+    fails('[show]\nsize = "1920x1081"\n[[song]]\nsource = "a"\nmode = "tunnel"\n', 'show.size: expected even pixel dimensions');
+    fails('[show]\nsize = "853x481"\n[[song]]\nsource = "a"\nmode = "tunnel"\n', 'show.size: expected even pixel dimensions');
     assert.throws(() => parseShow('[[song]\n', CTX), (e) => e instanceof ShowError && !e.message.includes('\n') && e.line === 1);
 });
 

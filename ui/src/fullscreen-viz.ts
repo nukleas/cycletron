@@ -32,6 +32,8 @@ type MutableServices = { -readonly [K in keyof VizServices]: VizServices[K] };
 export interface Shot {
     /** Registry mode id. */
     mode: string;
+    /** Opaque take identity from `Director.at`, changing at every shot cut. */
+    take?: object;
     /** The camera's framing of the mode, or null to show it as is. */
     view: View | null;
     /** Drawn over the mode and the stage's layers (title cards), or null. */
@@ -101,7 +103,7 @@ export class FullscreenVisualizer {
     private readonly transitions = new Transitions();
     private readonly overShot = (ctx: CanvasRenderingContext2D): void => {
         if (!this.shot) return;
-        this.transitions.apply(ctx, this.services, this.shot.entering, this.shot.fades);
+        this.transitions.apply(ctx, this.services, this.shot.entering, this.shot.fades, this.shot.take);
         wash(ctx, '#ffffff', this.shot.strobe);
         applyFinish(ctx, this.shot.finish, this.shot.time);
     };

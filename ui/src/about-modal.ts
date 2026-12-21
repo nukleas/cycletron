@@ -1,6 +1,8 @@
 /**
- * About modal — shows app metadata fetched from the Rust `get_app_info`
- * command. Triggered by Help → About and the palette's "About Cycletron".
+ * About modal — shows app metadata, AGPL-3.0 Corresponding Source links, and
+ * bundled third-party audio license notices on both desktop and `/play`.
+ * Triggered by Help → About, the `/play` header's "Source & Licenses" button,
+ * and the palette's "About Cycletron".
  */
 
 import {invoke, isTauri} from './tauri.js';
@@ -10,6 +12,7 @@ import {dismissibleModal} from './modal-utils.js';
 import {openExternal} from './external-link.js';
 import {helpModal} from './help-modal.js';
 
+const WEB_FALLBACK_VERSION = '0.1.0';
 
 export class AboutModal {
     private root: HTMLElement | null = null;
@@ -27,6 +30,9 @@ export class AboutModal {
         this.identifierEl = document.getElementById('aboutIdentifier');
         this.tauriEl = document.getElementById('aboutTauri');
 
+        document.getElementById('webAboutBtn')?.addEventListener('click', () => {
+            void this.open();
+        });
         document.getElementById('aboutGuideBtn')?.addEventListener('click', () => {
             this.close();
             helpModal.open('guide');
@@ -42,9 +48,23 @@ export class AboutModal {
         document.getElementById('aboutDocsBtn')?.addEventListener('click', () => {
             void openExternal('https://strudel.cc/learn/');
         });
-        document.getElementById('aboutCheckUpdates')?.addEventListener('click', () => {
-            this.close();
-            void checkForUpdates(true);
+        const updatesBtn = document.getElementById('aboutCheckUpdates');
+        if (updatesBtn) {
+            updatesBtn.hidden = !isTauri;
+            updatesBtn.addEventListener('click', () => {
+                this.close();
+                void checkForUpdates(true);
+            });
+        }
+        this.root.addEventListener('click', (e) => {
+            if (!isTauri) return;
+            const link = (e.target as HTMLElement).closest('a[href]') as HTMLAnchorElement | null;
+            if (!link) return;
+            const href = link.getAttribute('href') ?? '';
+            if (href.startsWith('https://') || href.startsWith('http://')) {
+                e.preventDefault();
+                void openExternal(href);
+            }
         });
         this.inited = true;
     }
@@ -66,9 +86,9 @@ export class AboutModal {
 
     private async populate(): Promise<void> {
         if (!isTauri) {
-            this.set(this.versionEl, 'dev');
-            this.set(this.identifierEl, 'browser');
-            this.set(this.tauriEl, '—');
+            this.set(this.versionEl, WEB_FALLBACK_VERSION);
+            this.set(this.identifierEl, 'cycletron.naderlabs.io/play');
+            this.set(this.tauriEl, 'Web');
             return;
         }
         try {
@@ -78,9 +98,7 @@ export class AboutModal {
             this.set(this.tauriEl, info.tauri_version);
         } catch (e) {
             console.warn('[about] get_app_info failed:', e);
-            // Don't leave the fields blank — a visible "unknown" tells the user
-            // the lookup failed rather than silently showing nothing.
-            this.set(this.versionEl, 'unknown');
+            this.set(this.versionEl, WEB_FALLBACK_VERSION);
             this.set(this.identifierEl, 'unknown');
             this.set(this.tauriEl, 'unknown');
         }

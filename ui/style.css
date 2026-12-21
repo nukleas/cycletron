@@ -4283,6 +4283,9 @@ body.is-drop-target::after {
     padding: 18px 22px 14px;
     text-align: center;
     color: var(--text-secondary);
+    overflow-y: auto;
+    flex: 1 1 auto;
+    min-height: 0;
 }
 /* ── Help modal ─────────────────────────────────────────── */
 .help-tabs {
@@ -4479,6 +4482,51 @@ body.is-drop-target::after {
     justify-content: center;
     gap: 8px;
     margin-top: 8px;
+}
+.about-notices {
+    margin-top: 16px;
+    padding-top: 12px;
+    border-top: 1px solid var(--border);
+    text-align: left;
+    font-size: 10px;
+    line-height: 1.5;
+    color: var(--text-secondary);
+}
+.about-notices-title {
+    margin: 10px 0 6px;
+    font-size: 10px;
+    font-weight: 700;
+    color: var(--neon);
+}
+.about-notices-title:first-child {
+    margin-top: 0;
+}
+.about-notices p {
+    margin: 0 0 6px;
+}
+.about-notices-list {
+    margin: 0 0 10px 1.2em;
+    padding: 0;
+}
+.about-notices-list li {
+    margin-bottom: 4px;
+}
+.about-notices a {
+    color: var(--neon);
+    word-break: break-all;
+}
+.about-mit-text {
+    margin: 8px 0 0;
+    padding: 8px 10px;
+    max-height: 130px;
+    overflow-y: auto;
+    background: rgba(0, 0, 0, 0.35);
+    border: 1px solid var(--border);
+    color: var(--text-muted);
+    font-family: inherit;
+    font-size: 9.5px;
+    line-height: 1.45;
+    white-space: pre-wrap;
 }
 .app-modal-link {
     background: rgba(5, 6, 10, 0.55);

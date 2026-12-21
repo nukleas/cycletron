@@ -46,14 +46,21 @@ export function midiToNoteName(midi: number): string {
 
 type Slot = {kind: 'note' | 'hold' | 'rest'; tok: string};
 
-class MidiCapture {
+export class MidiCapture {
     private notes: CapturedNote[] = [];
     /** Notes currently held down: note number → onset time. */
     private active = new Map<number, {velocity: number; onset: number}>();
-    /** Last event time seen, used to close still-held notes at commit. */
+    /** Last event time seen, used to detect idle phrase breaks and close held notes. */
     private lastT = 0;
 
     noteOn(note: number, velocity: number, t: number): void {
+        // When no keys are held and more than 2 bars (8 beats) have passed since
+        // the last MIDI activity, treat the incoming note as a fresh phrase rather
+        // than padding dozens of silent bars between separate takes.
+        const twoBarsMs = 8 * (60_000 / currentBpm());
+        if (this.active.size === 0 && this.notes.length > 0 && t - this.lastT > twoBarsMs) {
+            this.clear();
+        }
         this.lastT = t;
         // A re-press without a note-off closes the previous sounding of this note.
         if (this.active.has(note)) this.noteOff(note, t);
@@ -71,6 +78,7 @@ class MidiCapture {
     clear(): void {
         this.notes = [];
         this.active.clear();
+        this.lastT = 0;
     }
 
     count(): number {
@@ -81,11 +89,12 @@ class MidiCapture {
         return this.count() > 0;
     }
 
-    /** All notes, including any still held down (closed at the last seen time). */
-    private flushed(): CapturedNote[] {
+    /** All notes, including any still held down (closed at `now`). */
+    private flushed(now: number): CapturedNote[] {
+        const endT = Math.max(now, this.lastT);
         const out = [...this.notes];
         for (const [note, a] of this.active) {
-            out.push({note, velocity: a.velocity, onset: a.onset, durMs: Math.max(1, this.lastT - a.onset)});
+            out.push({note, velocity: a.velocity, onset: a.onset, durMs: Math.max(1, endT - a.onset)});
         }
         return out;
     }
@@ -94,8 +103,8 @@ class MidiCapture {
      * Build a `note("…").sound("<instrument>")` string from the buffered notes,
      * or `null` if nothing was captured.
      */
-    toStrudel(instrument: string): string | null {
-        const all = this.flushed();
+    toStrudel(instrument: string, now: number = Date.now()): string | null {
+        const all = this.flushed(now);
         if (all.length === 0) return null;
 
         const sorted = all.sort((a, b) => a.onset - b.onset);

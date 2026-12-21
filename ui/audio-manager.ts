@@ -7,6 +7,7 @@ import {
     getVoiceCountPtr,
     MainThreadProcessor
 } from './pkg';
+import {escapeHtml} from './src/html.js';
 import {Cmd, WorkletEvt} from './src/types/event-queue.js';
 
 declare var AudioWorkletNode: TypedAudioWorkletNodeCtor;
@@ -111,6 +112,7 @@ export class StrudelAudioManager {
     onCrash?: (err: Event | string) => void;
 
     private audioContext: AudioContext | null = null;
+    private outputDeviceId: string | null = null;
     private workletNode: TypedAudioWorkletNode<'strudel-processor'> | null = null;
     private analyserNode: AnalyserNode | null = null;
     private processor: MainThreadProcessor | null = null;
@@ -220,7 +222,7 @@ export class StrudelAudioManager {
             <h1 style="color:#ff5555; margin-top:0;">AUDIO ENGINE FAILED TO START</h1>
             <p style="font-size:18px; color:#ffcccc;">
                 Initialization ${phase === 'worklet-handshake' ? 'failed' : 'stopped'} at phase
-                <code>${phase}</code>: ${msg}
+                <code>${escapeHtml(phase)}</code>: ${escapeHtml(msg)}
             </p>
             <h3 style="color:#ffaaaa; margin-top:32px;">What to check</h3>
             <ul style="line-height:1.6;">
@@ -230,7 +232,7 @@ export class StrudelAudioManager {
                     "GStreamer element … not found" lines. The AppImage bundles its own GStreamer;
                     if you see this on an official build, please file a bug.</li>
                 <li>Confirm the system audio server (PipeWire / PulseAudio / CoreAudio) is running
-                    and an output device is selected (Preferences → Audio).</li>
+                    and an output device is selected in your system sound settings (PipeWire / PulseAudio).</li>
                 <li>Restart the app; if it persists, Help → Show Logs → copy the diagnostic dump
                     into a bug report.</li>
             </ul>
@@ -252,7 +254,7 @@ export class StrudelAudioManager {
                 This is required for high-performance WASM audio (Strudel + AudioWorklet + SharedArrayBuffer).
             </p>
             <h3 style="color:#ffaaaa;">Diagnostic Information (copy this)</h3>
-            <pre style="background:#300; padding:16px; border-radius:4px; color:#ffdddd; white-space:pre-wrap; font-size:13px;">${JSON.stringify(details, null, 2)}</pre>
+            <pre style="background:#300; padding:16px; border-radius:4px; color:#ffdddd; white-space:pre-wrap; font-size:13px;">${escapeHtml(JSON.stringify(details, null, 2))}</pre>
 
             <h3 style="color:#ffaaaa; margin-top:32px;">What this usually means in Tauri</h3>
             <ul style="line-height:1.6;">
@@ -332,6 +334,9 @@ export class StrudelAudioManager {
 
         setPhase('audio-context');
         this.audioContext = new AudioContext();
+        if (this.outputDeviceId) {
+            await this.setOutputDevice(this.outputDeviceId);
+        }
         this.processor = new MainThreadProcessorCtor();
 
         // The backing buffer is a SharedArrayBuffer; views NEVER invalidate on
@@ -491,6 +496,26 @@ export class StrudelAudioManager {
         const ctx = this.audioContext;
         if (!ctx || !this.monitorVolume) return;
         this.monitorVolume.gain.setTargetAtTime(gain, ctx.currentTime, 0.01);
+    }
+
+    /**
+     * Configure the desired audio output device ID before or during playback.
+     * Applied inside `initInner()` on fresh AudioContexts and immediately when
+     * `setSinkId` is supported on an active context.
+     */
+    configureOutputDevice(deviceId: string | null): void {
+        this.outputDeviceId = deviceId || null;
+    }
+
+    async setOutputDevice(deviceId: string | null): Promise<void> {
+        this.outputDeviceId = deviceId || null;
+        const ctx = this.audioContext as (AudioContext & {setSinkId?: (id: string) => Promise<void>}) | null;
+        if (!ctx || typeof ctx.setSinkId !== 'function') return;
+        try {
+            await ctx.setSinkId(this.outputDeviceId ?? '');
+        } catch (e) {
+            console.warn('[AudioManager] setSinkId failed:', e);
+        }
     }
 
     /**

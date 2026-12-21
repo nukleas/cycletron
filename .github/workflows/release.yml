@@ -40,7 +40,7 @@ jobs:
     outputs:
       release-id: ${{ steps.create.outputs.release-id }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: Create the draft release
         id: create
         run: |
@@ -85,10 +85,10 @@ jobs:
             args: '--bundles nsis'
             rust-targets: ''
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Node 22
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: '22'
           cache: npm
@@ -110,12 +110,12 @@ jobs:
           node -e "console.log('version =', require('./src-tauri/tauri.conf.json').version)"
 
       - name: Rust stable
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           targets: ${{ matrix.rust-targets }}
 
       - name: Cache cargo
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
 
       - name: Build frontend
         working-directory: ui
@@ -157,6 +157,10 @@ jobs:
           Invoke-WebRequest -MaximumRetryCount 5 -RetryIntervalSec 10 `
             -Uri 'https://github.com/tauri-apps/binary-releases/releases/download/nsis-3.11/nsis-3.11.zip' `
             -OutFile "$tools\nsis-3.11.zip"
+          $nsisSha256 = (Get-FileHash -Algorithm SHA256 "$tools\nsis-3.11.zip").Hash
+          if ($nsisSha256 -ne 'C7D27F780DDB6CFFB4730138CD1591E841F4B7EDB155856901CDF5F214394FA1') {
+            throw "nsis-3.11.zip SHA256 mismatch: $nsisSha256"
+          }
           Expand-Archive -Path "$tools\nsis-3.11.zip" -DestinationPath $tools -Force
           Rename-Item -Path "$tools\nsis-3.11" -NewName 'NSIS'
           $additional = "$tools\NSIS\Plugins\x86-unicode\additional"
@@ -164,6 +168,10 @@ jobs:
           Invoke-WebRequest -MaximumRetryCount 5 -RetryIntervalSec 10 `
             -Uri 'https://github.com/tauri-apps/nsis-tauri-utils/releases/download/nsis_tauri_utils-v0.5.3/nsis_tauri_utils.dll' `
             -OutFile "$additional\nsis_tauri_utils.dll"
+          $utilsSha256 = (Get-FileHash -Algorithm SHA256 "$additional\nsis_tauri_utils.dll").Hash
+          if ($utilsSha256 -ne '5BA143B5DB4A87D32D6E7802E033330AAE56CBCEABE0D1E3BA41948385AD4709') {
+            throw "nsis_tauri_utils.dll SHA256 mismatch: $utilsSha256"
+          }
           $sha1 = (Get-FileHash -Algorithm SHA1 "$additional\nsis_tauri_utils.dll").Hash
           if ($sha1 -ne '75197FEE3C6A814FE035788D1C34EAD39349B860') {
             throw "nsis_tauri_utils.dll SHA1 mismatch: $sha1"
@@ -270,6 +278,10 @@ jobs:
           Invoke-WebRequest -MaximumRetryCount 5 -RetryIntervalSec 5 `
             -Uri 'https://github.com/Levminer/artifact-signing-cli/releases/download/0.11.0/artifact-signing-cli.exe' `
             -OutFile $cli
+          $cliSha256 = (Get-FileHash -Algorithm SHA256 $cli).Hash
+          if ($cliSha256 -ne 'DDC6F6EF68631BF367AD051D7D37109E58D46095406E1FBBA60D553B10F94393') {
+            throw "artifact-signing-cli.exe SHA256 mismatch: $cliSha256"
+          }
           $dir | Out-File -FilePath $env:GITHUB_PATH -Append
           & $cli --version
 
@@ -285,7 +297,7 @@ jobs:
           "args=--config $cfg" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
 
       - name: Build, sign, and upload to the draft release
-        uses: tauri-apps/tauri-action@v1
+        uses: tauri-apps/tauri-action@2bdb93444bec41549fade7826d20ae1631b599eb # v1
         env:
           GITHUB_TOKEN: ${{ secrets.RELEASE_TOKEN }}
           # Updater signature (all platforms).
@@ -355,7 +367,7 @@ jobs:
       # this job failed on its first run, alpha.18). Address it by id.
       RELEASE_ID: ${{ needs.create-release.outputs.release-id }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: Strip bundled wayland libs, re-sign, patch latest.json
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
@@ -400,7 +412,8 @@ jobs:
           # dirs 755, files 644 or 755, nothing group/other-writable.
           chmod -R u=rwX,go=rX squashfs-root
           wget -qO appimagetool \
-            "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage"
+            "https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage"
+          echo "ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0  appimagetool" | sha256sum -c -
           chmod +x appimagetool
           # Embedded update info lets AppImageUpdate (and the AppImage catalog)
           # find newer releases; appimagetool writes the matching .zsync beside
@@ -414,7 +427,7 @@ jobs:
             echo "::error::appimagetool did not write $APPIMAGE.zsync — AppImageUpdate would find nothing"
             exit 1
           }
-          npx -y @tauri-apps/cli@2 signer sign \
+          npx --yes @tauri-apps/cli@2.13.1 signer sign \
             -k "$TAURI_SIGNING_PRIVATE_KEY" -p "$TAURI_SIGNING_PRIVATE_KEY_PASSWORD" \
             "$APPIMAGE"
           SIG=$(cat "$APPIMAGE.sig")

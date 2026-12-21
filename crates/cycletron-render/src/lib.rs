@@ -81,8 +81,13 @@ impl Pcm {
             .map_err(|e| format!("Could not create WAV '{}': {e}", path.display()))?;
         for (&l, &r) in self.left.iter().zip(&self.right) {
             for s in [l, r] {
+                let finite = if s.is_finite() {
+                    s.clamp(-1.0, 1.0)
+                } else {
+                    0.0
+                };
                 writer
-                    .write_sample((s.clamp(-1.0, 1.0) * f32::from(i16::MAX)).round() as i16)
+                    .write_sample((finite * f32::from(i16::MAX)).round() as i16)
                     .map_err(|e| format!("Could not write WAV '{}': {e}", path.display()))?;
             }
         }
@@ -91,6 +96,9 @@ impl Pcm {
             .map_err(|e| format!("Could not finalize WAV '{}': {e}", path.display()))
     }
 }
+
+/// Maximum offline render duration accepted by [`render_pcm`] (4 hours).
+pub const MAX_RENDER_SECONDS: f64 = 14_400.0;
 
 /// Render `duration_secs` of `pattern` at `bpm`. One `OfflineRenderer` per
 /// call: the renderer is single-use (it never rewinds its frame counter).
@@ -101,6 +109,20 @@ pub fn render_pcm(
     duration_secs: f64,
     samples: &SampleSetPaths,
 ) -> Result<Pcm, String> {
+    if !(duration_secs.is_finite() && duration_secs > 0.0) {
+        return Err("Render duration must be a finite positive number of seconds.".into());
+    }
+    if duration_secs > MAX_RENDER_SECONDS {
+        return Err(format!(
+            "Render duration ({duration_secs:.1} s) exceeds the {MAX_RENDER_SECONDS:.0} s limit."
+        ));
+    }
+    if !(bpm.is_finite() && bpm > 0.0) {
+        return Err("Render tempo must be a finite positive BPM.".into());
+    }
+    if !(gain.is_finite() && gain >= 0.0) {
+        return Err("Render gain must be a finite non-negative level.".into());
+    }
     let mut renderer = OfflineRenderer::new(bpm, SAMPLE_RATE, gain);
     register_sample_manifests(&mut renderer, samples);
     renderer.set_pattern(pattern.clone());
@@ -129,9 +151,10 @@ pub fn render_pcm(
 /// The file's own tempo, else the caller's, else [`DEFAULT_BPM`].
 pub fn resolve_tempo(file_tempo: Option<Tempo>, bpm: Option<f64>) -> f64 {
     file_tempo
+        .filter(|t| t.cps.is_finite() && t.cps > 0.0)
         .map(|t| t.to_bpm())
-        .or(bpm)
         .filter(|b| b.is_finite() && *b > 0.0)
+        .or_else(|| bpm.filter(|b| b.is_finite() && *b > 0.0))
         .unwrap_or(DEFAULT_BPM)
 }
 
@@ -455,5 +478,26 @@ mod tests {
             ))
         };
         assert_ne!(pcm("sawtooth"), pcm("gm_trumpet"));
+    }
+
+    #[test]
+    fn render_pcm_rejects_non_positive_or_non_finite_duration_and_tempo() {
+        let (stems, _) = resolve_patterns(r#"s("bd")"#, false).unwrap();
+        let pat = mix_of(&stems);
+        let set = test_support::cycletron_set();
+        for bad_dur in [0.0, -1.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert!(render_pcm(&pat, 120.0, 0.7, bad_dur, &set).is_err());
+        }
+        for bad_bpm in [0.0, -120.0, f64::NAN, f64::INFINITY] {
+            assert!(render_pcm(&pat, bad_bpm, 0.7, 1.0, &set).is_err());
+        }
+        assert_eq!(
+            resolve_tempo(Some(Tempo::from_bpm(0.0)), Some(128.0)),
+            128.0
+        );
+        assert_eq!(
+            resolve_tempo(Some(Tempo::from_bpm(-90.0)), None),
+            DEFAULT_BPM
+        );
     }
 }

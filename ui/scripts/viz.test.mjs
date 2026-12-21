@@ -266,3 +266,137 @@ test('sdkSatisfies matches majors and a minimum minor', async () => {
     assert.equal(sdkSatisfies('1.0.0', '1.0.3'), true);
     assert.equal(sdkSatisfies('nonsense', '1.0.0'), false);
 });
+
+test('isDirectorFadeStart and computeWarmPaintStart handle 90 BPM / 69 BPM @ 30 fps and trailFade chunk boundaries', async () => {
+    const {parseShow, cue} = await server.ssrLoadModule('/src/show/show.ts');
+    const {Director} = await server.ssrLoadModule('/src/show/director.ts');
+    const {computeWarmPaintStart, isDirectorFadeStart} = await server.ssrLoadModule('/src/viz-render.ts');
+
+    const ctx = {dir: '/shows', home: '/home/me', modes: ['tunnel', 'plasma', 'matrix-rain']};
+    const form = [
+        {label: 'intro', startCycle: 0, cycles: 4},
+        {label: 'drop', startCycle: 4, cycles: 4},
+    ];
+    const show = parseShow(
+        '[[song]]\nsource = "a.strudel"\nshots = ["matrix-rain", "tunnel", "plasma"]\nevery = 1\ntransition = { kind = "fade", bars = 1 }\n',
+        ctx,
+    );
+    const song = show.songs[0];
+    const cues = cue(song, form);
+
+    for (const bpm of [90, 69]) {
+        const cps = bpm / 240;
+        const fps = 30;
+        const director = new Director(cues, cps, {kick: [], snare: []}, song);
+        const totalFrames = Math.ceil((8 / cps) * fps);
+        const detectedCuts = [];
+        for (let f = 1; f < totalFrames; f++) {
+            if (isDirectorFadeStart(director, f, fps, cps)) {
+                detectedCuts.push(f);
+            }
+        }
+        // 8 bars with `every = 1` has 7 internal 1-bar fade cuts (bars 1..7; bar 0 is opening 'black').
+        assert.equal(detectedCuts.length, 7, `expected all 7 fade cuts at ${bpm} BPM @ 30 fps, got ${detectedCuts}`);
+    }
+
+    // Multi-bar fade whose outgoing mode uses trailFade: chunk starting mid-fade must warm
+    // 3s (90 frames at 30 fps) BEFORE `fadeStart - 1` so Transitions.kept captures warm trails.
+    const multiFadeSong = parseShow(
+        '[[song]]\nsource = "a.strudel"\nmode = "matrix-rain"\n[song.sections]\ndrop = { mode = "tunnel", transition = { kind = "fade", bars = 2 } }\n',
+        ctx,
+    ).songs[0];
+    const fps = 30;
+    const cps = 120 / 240; // 0.5 cps -> drop at cycle 4 starts at frame 240, 2-bar fade spans frames 240..359
+    const multiDirector = new Director(cue(multiFadeSong, form), cps, {kick: [], snare: []}, multiFadeSong);
+    assert.equal(isDirectorFadeStart(multiDirector, 240, fps, cps), true);
+    // Chunk starts at frame 340 (100 frames into the fade, where naive `340 - 90 = 250` would miss warming frame 239!).
+    const paintStart = computeWarmPaintStart(
+        multiDirector,
+        (id) => id === 'matrix-rain',
+        340,
+        true,
+        fps,
+        cps,
+    );
+    assert.equal(paintStart, 239 - 90);
+});
+
+test('Transitions snapshots outgoing composite frames across back-to-back 1-bar fades in offline and live modes', async () => {
+    const {Transitions} = await server.ssrLoadModule('/src/viz/transitions.ts');
+
+    function makeMockCanvas(initialValue = 0) {
+        const canvas = {
+            width: 16,
+            height: 16,
+            pixel: initialValue,
+            getContext() {
+                return ctx;
+            },
+        };
+        const ctx = {
+            canvas,
+            globalAlpha: 1,
+            fillStyle: '',
+            globalCompositeOperation: 'source-over',
+            save() {},
+            restore() { this.globalAlpha = 1; },
+            setTransform() {},
+            fillRect() {},
+            drawImage(src) {
+                canvas.pixel = canvas.pixel * (1 - this.globalAlpha) + src.pixel * this.globalAlpha;
+            },
+        };
+        return {canvas, ctx};
+    }
+
+    const services = {width: 16, height: 16, theme: {bgRgb: [0, 0, 0]}};
+
+    // 1. Offline mode (edge-triggered `keep`):
+    // Shot A paints pixel=100, keeps at end of Shot A.
+    // Shot B paints pixel=200 across a 1-bar fade (`p = 0.5`, then `p = 0.98` on final frame with `keep = true`).
+    // Shot C starts immediately at `p = 0` with pixel=50: at `p = 0`, `alpha = 1`, so Shot C must dissolve
+    // from Shot B's final composite (~200), NOT jump back to Shot A (100)!
+    const offline = new Transitions(() => makeMockCanvas().canvas);
+    const screen = makeMockCanvas(100);
+    offline.apply(screen.ctx, services, null, true); // end of Shot A -> kept = 100
+
+    screen.canvas.pixel = 200;
+    offline.apply(screen.ctx, services, {kind: 'fade', p: 0.5, since: 0.5}, false);
+    assert.ok(Math.abs(screen.canvas.pixel - 150) < 1e-6, 'mid-fade blends Shot A (100) and Shot B (200)');
+
+    screen.canvas.pixel = 200;
+    offline.apply(screen.ctx, services, {kind: 'fade', p: 0.98, since: 0.98}, true); // final frame of Shot B -> keeps composite!
+    const shotBFinal = screen.canvas.pixel;
+    assert.ok(shotBFinal > 199, `expected Shot B near 200, got ${shotBFinal}`);
+
+    screen.canvas.pixel = 50;
+    offline.apply(screen.ctx, services, {kind: 'fade', p: 0, since: 0}, false); // first frame of Shot C!
+    assert.ok(Math.abs(screen.canvas.pixel - shotBFinal) < 1e-6, `Shot C must dissolve from Shot B (${shotBFinal}), got ${screen.canvas.pixel}`);
+
+    // 2. Live mode (`take` identity, `keep = true` every frame):
+    const live = new Transitions(() => makeMockCanvas().canvas);
+    const liveScreen = makeMockCanvas(100);
+    const takeA = {};
+    const takeB = {};
+    const takeC = {};
+
+    liveScreen.canvas.pixel = 100;
+    live.apply(liveScreen.ctx, services, null, true, takeA);
+
+    // Take B mid-fade frames must NOT overwrite `kept` (100) with blended frames.
+    liveScreen.canvas.pixel = 200;
+    live.apply(liveScreen.ctx, services, {kind: 'fade', p: 0.5, since: 0.5}, true, takeB);
+    assert.ok(Math.abs(liveScreen.canvas.pixel - 150) < 1e-6);
+    liveScreen.canvas.pixel = 200;
+    live.apply(liveScreen.ctx, services, {kind: 'fade', p: 0.5, since: 0.5}, true, takeB);
+    assert.ok(Math.abs(liveScreen.canvas.pixel - 150) < 1e-6, 'kept must stay frozen at 100 mid-fade');
+
+    liveScreen.canvas.pixel = 200;
+    live.apply(liveScreen.ctx, services, {kind: 'fade', p: 0.98, since: 0.98}, true, takeB);
+    const liveShotBFinal = liveScreen.canvas.pixel;
+
+    // Back-to-back cut to Take C promotes Take B's final composite into `kept`.
+    liveScreen.canvas.pixel = 50;
+    live.apply(liveScreen.ctx, services, {kind: 'fade', p: 0, since: 0}, true, takeC);
+    assert.ok(Math.abs(liveScreen.canvas.pixel - liveShotBFinal) < 1e-6);
+});

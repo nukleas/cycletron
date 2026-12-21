@@ -206,6 +206,7 @@ pub fn handle_menu_event<R: Runtime>(app: &AppHandle<R>, event: MenuEvent) {
                 .get(idx)
                 .cloned();
             if let Some(p) = path {
+                app.state::<crate::state::AppState>().authorize_read(&p);
                 let _ = app.emit("open-files", vec![p.to_string_lossy().into_owned()]);
             }
         }

@@ -15,7 +15,7 @@ pkgdesc="Live coding for music, built on Rust — fast native desktop instrument
 arch=('x86_64')
 url="https://github.com/nukleas/cycletron"
 license=('AGPL-3.0-or-later')
-depends=('webkit2gtk-4.1' 'gtk3' 'libayatana-appindicator')
+depends=('webkit2gtk-4.1' 'gtk3' 'libayatana-appindicator' 'alsa-lib' 'gst-plugins-base' 'gst-plugins-good')
 provides=('cycletron')
 conflicts=('cycletron')
 options=('!strip')
@@ -24,4 +24,12 @@ sha256sums=('0eaaa61188f4c8e46ebbc57946306326df414dda57d837cb0df0325189c81ae8')
 
 package() {
     bsdtar -xf data.tar.gz -C "$pkgdir"
+    local _res="$pkgdir/usr/lib/Cycletron"
+    local _lic="$pkgdir/usr/share/licenses/$pkgname"
+    for _f in "$_res"/LICENSE "$_res"/NOTICE "$_res"/ATTRIBUTION.md "$_res"/licenses/*; do
+        if [ -f "$_f" ]; then
+            install -dm755 "$_lic"
+            install -m644 "$_f" "$_lic/$(basename "$_f")"
+        fi
+    done
 }

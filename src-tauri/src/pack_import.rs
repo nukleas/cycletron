@@ -873,11 +873,14 @@ pub fn commit_pack_install(
     let (dest, file_count, bytes, existed) =
         place_pack(&root, &packs_dir, &manifest.id, replace.unwrap_or(false))?;
     let want_enabled = if existed {
-        was_enabled
+        enable.unwrap_or(was_enabled)
     } else {
         enable.unwrap_or(true)
     };
     let load = if want_enabled {
+        if let Some(data_dir) = state.app_data_dir() {
+            packs::record_viz_trust(Some(&data_dir), &dest, &manifest)?;
+        }
         match packs::enable_pack_inner(&packs_dir, &manifest.id) {
             Ok(r) => Some(r),
             Err(e) => {

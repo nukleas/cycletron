@@ -159,6 +159,17 @@ export class PatternScheduler {
 
     private _animationId: number | null = null;
     private _scheduleTimer: ReturnType<typeof setTimeout> | null = null;
+    private _flushTimer: ReturnType<typeof setTimeout> | null = null;
+    /**
+     * Audio clock timestamp recorded when a worklet `flushPending` / `hush`
+     * flag was raised. Because `WorkletProcessor::renderBlock()` drains
+     * `CHANNEL.event_input` BEFORE applying pending flush flags, packing new
+     * events before the audio clock advances past this quantum would wipe the
+     * newly packed window. `null` when no flush barrier is pending (or when
+     * running headless with `audioManager === null`).
+     */
+    private _awaitingFlushAfterTime: number | null = null;
+    private _flushRetries = 0;
     private _timerWorker: Worker | null = null;
     private _usingWorkerTimer = false;
 
@@ -207,10 +218,11 @@ export class PatternScheduler {
         if (this.running) {
             if (resetClock) {
                 this.startTime = this.audioContext.currentTime;
-                this.scheduledTo = 0;
                 this.pausedCycle = 0;
                 this.processor!.setStartTime(this.startTime);
-                this.audioManager?.sendHush(); // clear worklet engine state
+                this._requestWorkletFlush(0, true);
+                this.kickSchedule();
+                return;
             }
             // Hot-swap: snap scheduledTo forward to the current cycle so the new
             // pattern is queried from *now* rather than waiting for the old
@@ -292,9 +304,9 @@ export class PatternScheduler {
         const now = this._liveCurrentCycle();
         const at = Math.max(boundary, Math.ceil(now + BOUNDARY_EPS));
         if (this.scheduledTo > at) {
-            // The lookahead already queued the outgoing song past the boundary.
-            this.audioManager?.sendHush();
-            this.scheduledTo = now;
+            // The lookahead already queued the outgoing song past the boundary;
+            // flush pending events while letting active voices ring out.
+            this._requestWorkletFlush(now);
         }
         this._pending = pattern;
         this._pendingBoundary = at;
@@ -317,8 +329,7 @@ export class PatternScheduler {
         const now = this._liveCurrentCycle();
         const boundary = Math.ceil((now + BOUNDARY_EPS) / q) * q;
         if (this.scheduledTo > boundary) {
-            this.audioManager?.sendHush(); // pending events only; voices ring out
-            this.scheduledTo = now;
+            this._requestWorkletFlush(now);
         }
         return boundary;
     }
@@ -467,16 +478,9 @@ export class PatternScheduler {
 
             // scheduledTo is in cycle-space, which is coupled to cps.
             // Changing BPM invalidates the current scheduledTo position,
-            // so reset to the current cycle and clear stale queued events.
-            this.scheduledTo = currentCycle;
-            // BPM change invalidates pre-scheduled events in the worklet engine.
-            this.audioManager?.sendFlushPending();
-            // Refill right after the worklet has consumed the flush flag. The
-            // render block drains newly-published events BEFORE applying the
-            // flush, so a synchronous requery here could be wiped along with
-            // the stale queue — one block (~3ms) later is deterministic, and
-            // beats waiting up to SCHEDULE_MS for the next tick.
-            setTimeout(() => this.kickSchedule(), 8);
+            // so reset to the current cycle and flush stale queued events.
+            this._requestWorkletFlush(currentCycle);
+            this.kickSchedule();
         } else {
             this.cps = this.bpm * INV_240;
         }
@@ -508,9 +512,8 @@ export class PatternScheduler {
         if (this.running) {
             this.startTime = this.audioContext.currentTime - target / this.cps;
             this.processor?.setStartTime(this.startTime);
-            this.scheduledTo = target;
-            this.audioManager?.sendHush(); // drop pending events; we jumped
-            this.kickSchedule(); // re-query from the target immediately
+            this._requestWorkletFlush(target);
+            this.kickSchedule();
         } else {
             this.pausedCycle = target;
         }
@@ -553,15 +556,16 @@ export class PatternScheduler {
         this._commitOutgoing();
         this._stopUiLoop();
         this._stopTimerDriver();
+        this._clearFlushWait();
 
         // currentTime keeps advancing while paused (context stays running),
         // so we capture the cycle position now for startTime reconstruction.
         // Clamped: just after a song installs, its downbeat is still ahead.
         this.pausedCycle = Math.max(0, this._liveCurrentCycle());
 
-        // Flush pre-scheduled future events from the worklet engine queue.
-        // Active voices ring out naturally - hush() only removes pending events.
-        this.audioManager?.sendHush();
+        // Flush pre-scheduled future events from the worklet engine queue
+        // while letting active voices ring out naturally.
+        this.audioManager?.sendFlushPending();
     }
 
     /**
@@ -597,9 +601,9 @@ export class PatternScheduler {
         this.pausedCycle = 0;
         this._stopUiLoop();
         this._stopTimerDriver();
+        this._clearFlushWait();
 
-        // hush() works correctly regardless of AudioContext state - no
-        // resume() call needed, so there is no async race on stop.
+        // hush() stops active voices and clears pending events on full stop.
         this.audioManager?.sendHush();
 
         if (this.pattern) {
@@ -624,7 +628,22 @@ export class PatternScheduler {
         if (!this.running || !this.pattern || !this.processor) {
             this.running = false;
             this._stopTimerDriver();
+            this._clearFlushWait();
             return;
+        }
+
+        if (this._awaitingFlushAfterTime !== null) {
+            if (this.audioContext.currentTime <= this._awaitingFlushAfterTime) {
+                if (this._flushTimer === null && this._flushRetries < 8) {
+                    this._flushRetries++;
+                    this._armFlushRetry(8);
+                }
+                if (!this._usingWorkerTimer && this._scheduleTimer === null) {
+                    this._armTimeoutTick();
+                }
+                return;
+            }
+            this._clearFlushWait();
         }
 
         // Drain any alloc log entries written by the OOM handler since the last tick.
@@ -759,6 +778,46 @@ export class PatternScheduler {
             clearTimeout(this._scheduleTimer);
         }
         this._scheduleTimer = setTimeout(this.scheduleTick, SCHEDULE_MS);
+    }
+
+    /**
+     * Raise a flush (or full hush) flag on the worklet and hold `queryEventsPacked`
+     * until the audio clock advances past the current render quantum so
+     * `WorkletProcessor::renderBlock()` cannot drain and wipe the refilled events.
+     * When `audioManager` is null (headless tests), scheduling runs immediately.
+     */
+    private _requestWorkletFlush(rewindCycle: number, hardHush = false): void {
+        this.scheduledTo = rewindCycle;
+        if (!this.audioManager) {
+            this._clearFlushWait();
+            return;
+        }
+        if (hardHush) this.audioManager.sendHush();
+        else this.audioManager.sendFlushPending();
+        const sampleRate = this.audioContext.sampleRate;
+        const oneQuantum = Number.isFinite(sampleRate) && sampleRate > 0 ? 128 / sampleRate : 0;
+        this._awaitingFlushAfterTime = this.audioContext.currentTime + oneQuantum;
+        this._flushRetries = 0;
+        this._armFlushRetry(8);
+    }
+
+    private _armFlushRetry(delayMs: number): void {
+        if (this._flushTimer !== null) {
+            clearTimeout(this._flushTimer);
+        }
+        this._flushTimer = setTimeout(() => {
+            this._flushTimer = null;
+            if (this.running) this.scheduleTick();
+        }, delayMs);
+    }
+
+    private _clearFlushWait(): void {
+        if (this._flushTimer !== null) {
+            clearTimeout(this._flushTimer);
+            this._flushTimer = null;
+        }
+        this._awaitingFlushAfterTime = null;
+        this._flushRetries = 0;
     }
 
     private _stopUiLoop(): void {

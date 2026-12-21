@@ -5,7 +5,8 @@ use cycletron_agent::{ClaudeClient, CodexClient, LlmProvider, OpenAiClient};
 use cycletron_core::session::Session;
 use cycletron_corpus::{InMemoryCorpusIndex, Recipe};
 use parking_lot::Mutex;
-use std::path::PathBuf;
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 /// On-disk locations for the bulk and curated Strudel corpora.
@@ -77,6 +78,28 @@ pub struct AppState {
     pub agent_running: std::sync::atomic::AtomicBool,
     /// Cancellation channel for the active `send_message` turn.
     pub agent_cancel: tokio::sync::watch::Sender<bool>,
+    /// Files explicitly authorized for reading outside `library_root` via OS
+    /// dialogs, CLI arguments, file associations, drag-drop, recents, or session restore.
+    pub authorized_reads: Mutex<HashSet<PathBuf>>,
+    /// Files explicitly authorized for writing outside `library_root` via OS
+    /// save dialogs or opened show files.
+    pub authorized_writes: Mutex<HashSet<PathBuf>>,
+    /// Directories explicitly authorized via OS folder dialogs or folder drag-drop.
+    pub authorized_dirs: Mutex<HashSet<PathBuf>>,
+    /// Enclosing directories of authorized `.show.toml` files where sibling
+    /// `.strudel` / `.js` songs may be read during live show playback.
+    pub authorized_song_dirs: Mutex<HashSet<PathBuf>>,
+    /// Interrupted `.wav.part` files discovered by `recording_orphans`.
+    pub authorized_orphan_parts: Mutex<HashSet<PathBuf>>,
+    /// Cold-start / early `RunEvent::Opened` file paths queued until `boot.ts`
+    /// drains them via `take_launch_files`.
+    pub launch_files: Mutex<LaunchFilesState>,
+}
+
+#[derive(Debug, Default)]
+pub struct LaunchFilesState {
+    pub pending: Vec<String>,
+    pub taken: bool,
 }
 
 /// Agent write-path state that survives across tool calls within (and between)
@@ -197,6 +220,12 @@ impl AppState {
             agent_policy: Mutex::new(AgentPolicy::default()),
             agent_running: std::sync::atomic::AtomicBool::new(false),
             agent_cancel: tokio::sync::watch::channel(false).0,
+            authorized_reads: Mutex::new(HashSet::new()),
+            authorized_writes: Mutex::new(HashSet::new()),
+            authorized_dirs: Mutex::new(HashSet::new()),
+            authorized_song_dirs: Mutex::new(HashSet::new()),
+            authorized_orphan_parts: Mutex::new(HashSet::new()),
+            launch_files: Mutex::new(LaunchFilesState::default()),
         }
     }
 
@@ -326,7 +355,20 @@ impl AppState {
         // Recents
         let mut recents = Recents::load(&data_dir);
         recents.prune_missing();
+        for entry in &recents.entries {
+            self.authorize_read(entry);
+        }
         *self.recents.lock() = recents;
+
+        // Seed previously open song / show paths from persisted session snapshot.
+        if let Some(snap) = crate::persistence::load_snapshot(&data_dir) {
+            if let Some(fp) = &snap.file_path {
+                self.authorize_read(fp);
+            }
+            if let Some(sp) = &snap.show_path {
+                self.authorize_read(Path::new(sp));
+            }
+        }
 
         // Library: load settings or fall back to {app_data_dir}/library,
         // then prepare (mkdir + seed Demos/). Same path as set_library_root.
@@ -483,6 +525,137 @@ impl AppState {
     pub fn app_data_dir(&self) -> Option<PathBuf> {
         self.app_data_dir.lock().clone()
     }
+
+    /// Grant read (and OS reveal) permission on `path`. If `path` is a
+    /// `.show.toml` file, also authorize saving edits back to that `.show.toml`
+    /// and reading sibling `.strudel` / `.js` songs in its folder (or bounded pack).
+    pub fn authorize_read(&self, path: &Path) {
+        let Some(norm) = library::normalize_path(path) else {
+            return;
+        };
+        let is_show = norm
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.to_ascii_lowercase().ends_with(".show.toml"));
+        self.authorized_reads.lock().insert(norm.clone());
+        if is_show {
+            self.authorized_writes.lock().insert(norm.clone());
+            if let Some(parent) = norm.parent().filter(|p| p.parent().is_some()) {
+                self.authorized_song_dirs
+                    .lock()
+                    .insert(parent.to_path_buf());
+            }
+            if let Ok(Some((pack_dir, _))) = crate::packs::find_show_pack(&norm)
+                && let Some(norm_pack) = library::normalize_path(&pack_dir)
+            {
+                self.authorized_song_dirs.lock().insert(norm_pack);
+            }
+        }
+    }
+
+    /// Grant write and read/reveal permission on `path` (even before `path` exists).
+    pub fn authorize_write(&self, path: &Path) {
+        let Some(norm) = library::normalize_path(path) else {
+            return;
+        };
+        self.authorized_writes.lock().insert(norm.clone());
+        self.authorized_reads.lock().insert(norm);
+    }
+
+    /// Grant directory read/write/reveal containment permission on `dir`.
+    pub fn authorize_dir(&self, dir: &Path) {
+        let Some(norm) = library::normalize_path(dir) else {
+            return;
+        };
+        self.authorized_dirs.lock().insert(norm);
+    }
+
+    /// Record an interrupted `.wav.part` file discovered by `recording_orphans`.
+    pub fn authorize_orphan_part(&self, part: &Path) {
+        if let Some(norm) = library::normalize_path(part) {
+            self.authorized_orphan_parts.lock().insert(norm);
+        }
+    }
+
+    pub fn is_read_authorized(&self, path: &Path) -> bool {
+        let Some(norm) = library::normalize_path(path) else {
+            return false;
+        };
+        if self.authorized_reads.lock().contains(&norm)
+            || self.authorized_writes.lock().contains(&norm)
+        {
+            return true;
+        }
+        self.authorized_dirs
+            .lock()
+            .iter()
+            .any(|d| library::within(d, path))
+    }
+
+    pub fn is_song_read_authorized(&self, path: &Path) -> bool {
+        if self.is_read_authorized(path) {
+            return true;
+        }
+        let is_song = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("strudel") || e.eq_ignore_ascii_case("js"));
+        if !is_song {
+            return false;
+        }
+        self.authorized_song_dirs
+            .lock()
+            .iter()
+            .any(|d| library::within(d, path))
+    }
+
+    pub fn is_write_authorized(&self, path: &Path) -> bool {
+        let Some(norm) = library::normalize_path(path) else {
+            return false;
+        };
+        if self.authorized_writes.lock().contains(&norm) {
+            return true;
+        }
+        self.authorized_dirs
+            .lock()
+            .iter()
+            .any(|d| library::within(d, path))
+    }
+
+    pub fn is_read_or_write_authorized(&self, path: &Path) -> bool {
+        self.is_read_authorized(path)
+            || self.is_write_authorized(path)
+            || self.is_song_read_authorized(path)
+    }
+
+    pub fn is_orphan_part_authorized(&self, part: &Path) -> bool {
+        let Some(norm) = library::normalize_path(part) else {
+            return false;
+        };
+        self.authorized_orphan_parts.lock().contains(&norm) || self.is_write_authorized(part)
+    }
+
+    /// Queue launch file paths if `take_launch_files` has not yet been called.
+    /// Returns `true` when the frontend has already booted and taken launch
+    /// files, signaling the caller to emit `"open-files"` live instead.
+    pub fn enqueue_or_ready_launch_files(&self, paths: &[String]) -> bool {
+        let mut lf = self.launch_files.lock();
+        if lf.taken {
+            return true;
+        }
+        for p in paths {
+            if !lf.pending.contains(p) {
+                lf.pending.push(p.clone());
+            }
+        }
+        false
+    }
+
+    pub fn take_pending_launch_files(&self) -> Vec<String> {
+        let mut lf = self.launch_files.lock();
+        lf.taken = true;
+        std::mem::take(&mut lf.pending)
+    }
 }
 
 /// Resolve a bearer/API credential for `provider_id`: an OAuth access token if
@@ -556,5 +729,52 @@ mod tests {
         assert!(!err.to_string().is_empty());
         assert_eq!(s.recipes.lock().len(), 1);
         assert!(s.corpus.lock().is_some());
+    }
+
+    #[test]
+    fn path_authorization_handles_nonexistent_save_targets_and_show_siblings() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = AppState::new();
+
+        // Save target does not exist yet when picked, then exists when revealed.
+        let save_target = dir.path().join("renders").join("out.mp4");
+        std::fs::create_dir_all(save_target.parent().unwrap()).unwrap();
+        assert!(!s.is_write_authorized(&save_target));
+        s.authorize_write(&save_target);
+        assert!(s.is_write_authorized(&save_target));
+        assert!(s.is_read_or_write_authorized(&save_target));
+        std::fs::write(&save_target, b"mp4").unwrap();
+        assert!(s.is_read_or_write_authorized(&save_target));
+
+        // Authorizing a .show.toml allows reading sibling .strudel/.js songs, not unrelated files.
+        let show_dir = dir.path().join("setlist");
+        std::fs::create_dir_all(&show_dir).unwrap();
+        let show_path = show_dir.join("night.show.toml");
+        let song_path = show_dir.join("opener.strudel");
+        let secret_path = show_dir.join("secret.key");
+        std::fs::write(&show_path, "[show]\n").unwrap();
+        std::fs::write(&song_path, "s(\"bd\")").unwrap();
+        std::fs::write(&secret_path, "nope").unwrap();
+
+        s.authorize_read(&show_path);
+        assert!(s.is_read_authorized(&show_path));
+        assert!(s.is_write_authorized(&show_path));
+        assert!(s.is_song_read_authorized(&song_path));
+        assert!(!s.is_song_read_authorized(&secret_path));
+        assert!(!s.is_read_authorized(&secret_path));
+    }
+
+    #[test]
+    fn launch_files_queue_until_taken_then_switch_to_live_emit() {
+        let s = AppState::new();
+        assert!(!s.enqueue_or_ready_launch_files(&["/a.strudel".into(), "/b.mid".into()]));
+        assert!(!s.enqueue_or_ready_launch_files(&["/a.strudel".into(), "/c.show.toml".into()]));
+        assert_eq!(
+            s.take_pending_launch_files(),
+            vec!["/a.strudel", "/b.mid", "/c.show.toml"]
+        );
+        // Subsequent take is empty, and new arrivals report `true` (already booted).
+        assert!(s.take_pending_launch_files().is_empty());
+        assert!(s.enqueue_or_ready_launch_files(&["/d.strudel".into()]));
     }
 }

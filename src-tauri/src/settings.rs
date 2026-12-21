@@ -335,6 +335,9 @@ pub struct AudioOverrides {
     /// Default tempo in BPM (`None` = use bundled default).
     #[serde(default)]
     pub default_tempo: Option<f64>,
+    /// Preferred audio output device id (`None` = system default output).
+    #[serde(default)]
+    pub output_device_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

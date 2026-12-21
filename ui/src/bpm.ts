@@ -11,7 +11,9 @@ export function currentBpm(fallback = 120): number {
     if (typeof scheduled === 'number' && Number.isFinite(scheduled) && scheduled > 0) {
         return scheduled;
     }
-    const slider = document.getElementById('bpmSlider') as HTMLInputElement | null;
+    const slider = typeof document !== 'undefined'
+        ? (document.getElementById('bpmSlider') as HTMLInputElement | null)
+        : null;
     const v = slider ? parseFloat(slider.value) : NaN;
     return Number.isFinite(v) ? v : fallback;
 }

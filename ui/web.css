@@ -18,7 +18,8 @@
 #recordStatus,
 #editorMidiBtn,
 #soundsManage,
-#emptyNewBtn {
+#emptyNewBtn,
+#aboutCheckUpdates {
     display: none !important;
 }
 
@@ -26,4 +27,8 @@
     display: inline-flex;
     align-items: center;
     text-decoration: none;
+}
+
+.about-notices .web-only {
+    display: inline;
 }

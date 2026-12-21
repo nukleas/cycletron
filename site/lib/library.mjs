@@ -103,3 +103,12 @@ export function writeLibrary(out, examples, packs) {
     writeFileSync(join(out, 'index.json'), JSON.stringify({files: files.sort(), packs: vizIndex}));
     return {files: files.length, packs: vizIndex.length};
 }
+
+/** Copy Cycletron, engine, and bundled-audio license texts into `/play/licenses`. */
+export function writePlayLicenses(out) {
+    mkdirSync(out, {recursive: true});
+    cpSync(join(ROOT, 'LICENSE'), join(out, 'LICENSE.txt'));
+    cpSync(join(ROOT, 'NOTICE'), join(out, 'NOTICE.txt'));
+    cpSync(join(ROOT, 'ATTRIBUTION.md'), join(out, 'ATTRIBUTION.md'));
+    cpSync(join(ROOT, 'licenses'), out, {recursive: true});
+}

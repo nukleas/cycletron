@@ -25,7 +25,10 @@ pub mod spectrum;
 
 pub use arrangement::*;
 pub use critique::*;
-pub use evaluated::{Evaluated, MAX_ANALYSIS_CYCLES, validate_emits, validate_playable};
+pub use evaluated::{
+    Evaluated, MAX_ANALYSIS_CYCLES, MAX_CHOP_PLY, MAX_EVALUATED_HAPS, check_amplification_bounds,
+    validate_emits, validate_playable,
+};
 pub use execute::execute;
 pub use form::*;
 pub use inspect::*;
@@ -816,5 +819,81 @@ $: "<intro drop drop outro>".slow(8).pickRestart({
         )
         .unwrap();
         assert!(has_code(&busy, "overcrowded"), "{:?}", busy.findings);
+    }
+
+    #[test]
+    fn pickrestart_bounds_huge_repeats_without_oom() {
+        let huge = r#""<intro@9999999999 drop@4>".pickRestart({intro: s("bd")})"#;
+        assert_eq!(parse_pickrestart_labels(huge), None);
+        assert!(pickrestart_sections(huge).is_none());
+
+        let overflow_u128 =
+            r#""<intro@99999999999999999999999999999 drop@4>".pickRestart({intro: s("bd")})"#;
+        assert_eq!(parse_pickrestart_labels(overflow_u128), None);
+        assert!(pickrestart_sections(overflow_u128).is_none());
+
+        let cumulative = format!(
+            r#""<intro@{} drop@2>".pickRestart({{intro: s("bd")}})"#,
+            MAX_FORM_SLOTS
+        );
+        assert!(pickrestart_sections(&cumulative).is_none());
+
+        let at_cap = format!(
+            r#""<intro@{} drop@1>".pickRestart({{intro: s("bd")}})"#,
+            MAX_FORM_SLOTS - 1
+        );
+        let secs = pickrestart_sections(&at_cap).expect("at MAX_FORM_SLOTS should succeed");
+        assert_eq!(secs.len(), 2);
+        assert_eq!(secs[0].cycles + secs[1].cycles, MAX_FORM_SLOTS);
+    }
+
+    #[test]
+    fn chop_ply_and_hap_budget_guard_event_amplification() {
+        assert!(Evaluated::new(r#"s("bd").chop(999999)"#, 1).is_err());
+        assert!(Evaluated::new(r#"s("bd").ply(10000)"#, 1).is_err());
+        assert!(detect_pattern_length(r#"s("bd").chop(999999)"#, 16).is_err());
+
+        // Commented-out occurrences must not trigger the pre-check.
+        assert!(Evaluated::new("// s(\"bd\").chop(999999)\ns(\"bd*4\")", 1).is_ok());
+        assert!(Evaluated::new("/* .ply(999999) */\ns(\"bd*4\")", 1).is_ok());
+
+        // Compound amplification exceeding MAX_EVALUATED_HAPS aborts cleanly.
+        assert!(Evaluated::new(r#"s("bd").chop(512).ply(512)"#, 4).is_err());
+        assert!(
+            detect_pattern_length(r#"s("bd").chop(512).ply(512)"#, 16)
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn zero_or_negative_bpm_never_produces_infinite_or_negative_durations() {
+        for bad_tempo in ["setbpm(0);", "setbpm(-120);", "setcpm(0);", "setcpm(-30);"] {
+            let src = format!("{bad_tempo}\ns(\"bd*4\")");
+            let ev = Evaluated::new(&src, 4).unwrap();
+            assert_eq!(ev.bpm(), None);
+            assert_eq!(ev.seconds_per_cycle(), None);
+            assert_eq!(ev.digest().seconds_per_cycle, None);
+            let arr = analyze(&ev);
+            assert_eq!(arr.total_seconds, None);
+
+            let len = detect_pattern_length(&src, 16).unwrap().unwrap();
+            assert_eq!(len.bpm, None);
+            assert_eq!(len.seconds, None);
+
+            let lints = lint_source(&src);
+            assert!(
+                lints
+                    .iter()
+                    .any(|f| f.code == "invalid-tempo" && f.severity == "warn"),
+                "missing invalid-tempo warning for {bad_tempo}: {lints:?}"
+            );
+        }
+        // Comments mentioning setbpm(0) must not warn.
+        assert!(
+            !lint_source("// setbpm(0)\nsetbpm(120);\ns(\"bd*4\")")
+                .iter()
+                .any(|f| f.code == "invalid-tempo")
+        );
     }
 }

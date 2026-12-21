@@ -63,6 +63,30 @@ pub struct MessagesResponse {
     pub usage: Usage,
 }
 
+/// Sentinel key placed inside [`ContentBlock::ToolUse`]'s `input` when streamed
+/// tool arguments were non-empty invalid JSON or truncated before block close.
+pub const INVALID_TOOL_JSON_KEY: &str = "__cycletron_invalid_tool_json__";
+
+/// Build a sentinel tool-input value preserving the JSON parse error and a
+/// 240-char preview of the raw argument buffer.
+pub fn make_invalid_tool_input(raw: &str, err: &str) -> serde_json::Value {
+    serde_json::json!({
+        INVALID_TOOL_JSON_KEY: {
+            "error": err,
+            "raw_preview": raw.chars().take(240).collect::<String>(),
+        }
+    })
+}
+
+/// Extract the parse error message if `input` was created by
+/// [`make_invalid_tool_input`].
+pub fn tool_input_parse_error(input: &serde_json::Value) -> Option<&str> {
+    input
+        .get(INVALID_TOOL_JSON_KEY)
+        .and_then(|v| v.get("error"))
+        .and_then(serde_json::Value::as_str)
+}
+
 /// Why a response ended. Every codec reduces its wire format to this, so the
 /// agent loop never reads provider strings.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -71,8 +95,9 @@ pub enum StopReason {
     EndTurn,
     /// The model finished and wants its tool calls run.
     ToolUse,
-    /// Output hit the token limit. `cut_tool` is the tool_use whose arguments
-    /// never finished (its `input` is `{}`), when the cut landed inside one.
+    /// Output hit the token limit. `cut_tool` names the trailing `tool_use`
+    /// whose arguments failed to parse or never closed when the cut landed
+    /// inside one; completed zero-argument `{}` calls are not flagged.
     MaxTokens { cut_tool: Option<String> },
     /// The stream ended without its terminal event: the connection dropped.
     /// `content` holds whatever arrived before that.
@@ -96,11 +121,11 @@ impl StopReason {
     }
 
     /// `MaxTokens` with the cut tool identified: the last content block, when
-    /// it is a tool_use whose input never got past `{}`.
+    /// it is a `tool_use` whose `input` carries a parse/truncation error.
     pub fn max_tokens(content: &[ContentBlock]) -> Self {
         let cut_tool = match content.last() {
             Some(ContentBlock::ToolUse { id, input, .. })
-                if input.as_object().is_none_or(serde_json::Map::is_empty) =>
+                if tool_input_parse_error(input).is_some() =>
             {
                 Some(id.clone())
             }
@@ -119,8 +144,35 @@ pub struct MessageStartBody {
 
 #[derive(Debug, Deserialize)]
 pub struct Usage {
+    #[serde(default)]
     pub input_tokens: u32,
+    #[serde(default)]
     pub output_tokens: u32,
+}
+
+/// Content block header in an Anthropic `content_block_start` SSE frame.
+/// Unrecognized block types (`thinking`, `redacted_thinking`, `server_tool_use`,
+/// etc.) deserialize as `Other` so they never fail event parsing or shift block
+/// indices.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(tag = "type")]
+pub enum StreamContentBlock {
+    #[serde(rename = "text")]
+    Text {
+        #[serde(default)]
+        text: String,
+    },
+
+    #[serde(rename = "tool_use")]
+    ToolUse {
+        id: String,
+        name: String,
+        #[serde(default)]
+        input: serde_json::Value,
+    },
+
+    #[serde(other)]
+    Other,
 }
 
 /// SSE streaming event types from Claude API.
@@ -133,7 +185,7 @@ pub enum StreamEvent {
     #[serde(rename = "content_block_start")]
     ContentBlockStart {
         index: usize,
-        content_block: ContentBlock,
+        content_block: StreamContentBlock,
     },
 
     #[serde(rename = "content_block_delta")]
@@ -156,6 +208,9 @@ pub enum StreamEvent {
 
     #[serde(rename = "error")]
     Error { error: ApiError },
+
+    #[serde(other)]
+    Other,
 }
 
 #[derive(Debug, Deserialize)]
@@ -166,6 +221,9 @@ pub enum DeltaBlock {
 
     #[serde(rename = "input_json_delta")]
     InputJsonDelta { partial_json: String },
+
+    #[serde(other)]
+    Other,
 }
 
 #[derive(Debug, Deserialize)]
@@ -209,4 +267,100 @@ pub enum AgentEvent {
     /// AppHandle, so this is how they reach the REPL and the file tree.
     #[serde(rename = "ui_action")]
     UiAction { name: String, payload: String },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn invalid_tool_input_round_trips_parse_error_and_truncates_preview() {
+        let long_raw = format!("{{\"code\":\"{}", "a".repeat(300));
+        let val = make_invalid_tool_input(&long_raw, "EOF while parsing a string");
+        assert_eq!(
+            tool_input_parse_error(&val),
+            Some("EOF while parsing a string")
+        );
+        let preview = val[INVALID_TOOL_JSON_KEY]["raw_preview"]
+            .as_str()
+            .expect("raw_preview string");
+        assert_eq!(preview.chars().count(), 240);
+        assert!(tool_input_parse_error(&json!({})).is_none());
+        assert!(tool_input_parse_error(&json!({"code": "bd sd"})).is_none());
+    }
+
+    #[test]
+    fn max_tokens_does_not_flag_complete_zero_arg_tool() {
+        let blocks = vec![ContentBlock::ToolUse {
+            id: "t1".to_string(),
+            name: "list_sections".to_string(),
+            input: json!({}),
+        }];
+        assert_eq!(
+            StopReason::max_tokens(&blocks),
+            StopReason::MaxTokens { cut_tool: None }
+        );
+    }
+
+    #[test]
+    fn max_tokens_flags_trailing_tool_with_invalid_json_sentinel() {
+        let blocks = vec![
+            ContentBlock::ToolUse {
+                id: "t1".to_string(),
+                name: "list_sections".to_string(),
+                input: json!({}),
+            },
+            ContentBlock::ToolUse {
+                id: "t2".to_string(),
+                name: "play_pattern".to_string(),
+                input: make_invalid_tool_input("{\"code\":\"bd", "EOF while parsing a string"),
+            },
+        ];
+        assert_eq!(
+            StopReason::max_tokens(&blocks),
+            StopReason::MaxTokens {
+                cut_tool: Some("t2".to_string())
+            }
+        );
+    }
+
+    #[test]
+    fn stream_event_tolerates_thinking_and_unknown_blocks() {
+        let thinking: StreamEvent = serde_json::from_str(
+            r#"{"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}"#,
+        )
+        .expect("thinking start");
+        assert!(matches!(
+            thinking,
+            StreamEvent::ContentBlockStart {
+                index: 0,
+                content_block: StreamContentBlock::Other
+            }
+        ));
+
+        let redacted: StreamEvent = serde_json::from_str(
+            r#"{"type":"content_block_start","index":1,"content_block":{"type":"redacted_thinking","data":"abc"}}"#,
+        )
+        .expect("redacted_thinking start");
+        assert!(matches!(
+            redacted,
+            StreamEvent::ContentBlockStart {
+                index: 1,
+                content_block: StreamContentBlock::Other
+            }
+        ));
+
+        let delta: StreamEvent = serde_json::from_str(
+            r#"{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"hmm"}}"#,
+        )
+        .expect("thinking_delta");
+        assert!(matches!(
+            delta,
+            StreamEvent::ContentBlockDelta {
+                index: 0,
+                delta: DeltaBlock::Other
+            }
+        ));
+    }
 }

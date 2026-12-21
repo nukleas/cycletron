@@ -11,6 +11,7 @@ workspace = true
 [dependencies]
 anyhow = { workspace = true }
 midi-to-strudel = { workspace = true }
+midly = { workspace = true }
 serde = { workspace = true }
 
 [dev-dependencies]

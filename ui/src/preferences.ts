@@ -61,6 +61,7 @@ export class PreferencesModal {
     private editorAssist: HTMLInputElement | null = null;
     private metronomeVolume: HTMLInputElement | null = null;
     private audioOutput: HTMLSelectElement | null = null;
+    private audioOutputNote: HTMLElement | null = null;
     private midiInputSelect: HTMLSelectElement | null = null;
     private midiCcGain: HTMLInputElement | null = null;
     private linkEnabled: HTMLInputElement | null = null;
@@ -101,6 +102,7 @@ export class PreferencesModal {
         this.editorAssist = document.getElementById('prefsEditorAssist') as HTMLInputElement;
         this.metronomeVolume = document.getElementById('prefsMetronomeVolume') as HTMLInputElement;
         this.audioOutput = document.getElementById('prefsAudioOutput') as HTMLSelectElement;
+        this.audioOutputNote = document.getElementById('prefsAudioOutputNote');
         this.midiInputSelect = document.getElementById('prefsMidiInput') as HTMLSelectElement;
         this.midiCcGain = document.getElementById('prefsMidiCcGain') as HTMLInputElement;
         this.linkEnabled = document.getElementById('prefsLinkEnabled') as HTMLInputElement;
@@ -206,7 +208,10 @@ export class PreferencesModal {
             midiPads.setAssignments(settings.midi_input?.pad_assignments ?? []);
             this.renderPads();
 
-            await this.refreshAudioDevices();
+            if (this.audioOutput) {
+                this.audioOutput.value = settings.audio.output_device_id ?? '';
+            }
+            await this.refreshAudioDevices(settings.audio.output_device_id ?? '');
             await this.refreshMidiDevices();
         } catch (e) {
             console.warn('[prefs] load failed:', e);
@@ -558,10 +563,14 @@ export class PreferencesModal {
         // profile, then ship the whole map. Keys are handled separately.
         this.captureFormToProvider(this.currentProviderId);
         this.llm.active = this.currentProviderId;
+        const supportsSinkId = supportsAudioOutputSelection();
         return {
             llm: this.llm,
             audio: {
                 default_tempo: numOrNull(this.defaultTempo),
+                output_device_id: supportsSinkId
+                    ? (this.audioOutput?.value || null)
+                    : (this.loaded?.audio?.output_device_id ?? null),
             },
             updater: {
                 auto_check: !!this.autoCheck?.checked,
@@ -570,7 +579,7 @@ export class PreferencesModal {
                 enabled: !!this.notifications?.checked,
             },
             metronome: {
-                enabled: baseMetronome.enabled,
+                enabled: metronome.isEnabled(),
                 volume: volPct != null ? Math.max(0, Math.min(1, volPct / 100)) : baseMetronome.volume,
             },
             editor: {
@@ -596,26 +605,50 @@ export class PreferencesModal {
         };
     }
 
-    private async refreshAudioDevices(): Promise<void> {
+    private async refreshAudioDevices(preferredId?: string): Promise<void> {
         if (!this.audioOutput) return;
+        const supportsSinkId = supportsAudioOutputSelection();
+        const refreshBtn = document.getElementById('prefsAudioRefresh') as HTMLButtonElement | null;
+        if (!supportsSinkId) {
+            this.audioOutput.replaceChildren(new Option('System default', ''));
+            this.audioOutput.value = '';
+            this.audioOutput.disabled = true;
+            if (refreshBtn) refreshBtn.hidden = true;
+            if (this.audioOutputNote) {
+                this.audioOutputNote.textContent = 'Uses your system default audio output';
+                this.audioOutputNote.hidden = false;
+            }
+            return;
+        }
+        this.audioOutput.disabled = false;
+        if (refreshBtn) refreshBtn.hidden = false;
+        if (this.audioOutputNote) {
+            this.audioOutputNote.textContent = '';
+            this.audioOutputNote.hidden = true;
+        }
         try {
-            // Ask for media permissions implicitly via getUserMedia so device
-            // labels populate. We immediately stop the dummy track.
-            try {
-                const dummy = await navigator.mediaDevices.getUserMedia({audio: true});
-                dummy.getTracks().forEach((t) => t.stop());
-            } catch { /* permission denied — labels may be empty */ }
-            const devices = await navigator.mediaDevices.enumerateDevices();
+            const desiredValue = preferredId !== undefined
+                ? preferredId
+                : (this.audioOutput.value || this.loaded?.audio?.output_device_id || '');
+            const devices = (await navigator.mediaDevices?.enumerateDevices?.()) ?? [];
             const outputs = devices.filter((d) => d.kind === 'audiooutput');
-            const prevValue = this.audioOutput.value;
             this.audioOutput.replaceChildren(new Option('System default', ''));
             for (const d of outputs) {
+                if (!d.deviceId || d.deviceId === 'default') continue;
                 const opt = document.createElement('option');
                 opt.value = d.deviceId;
                 opt.textContent = d.label || `Output ${d.deviceId.slice(0, 6)}`;
                 this.audioOutput.appendChild(opt);
             }
-            if (prevValue) this.audioOutput.value = prevValue;
+            if (desiredValue) {
+                if (![...this.audioOutput.options].some((o) => o.value === desiredValue)) {
+                    const savedOpt = document.createElement('option');
+                    savedOpt.value = desiredValue;
+                    savedOpt.textContent = `Saved output (${desiredValue.slice(0, 6)})`;
+                    this.audioOutput.appendChild(savedOpt);
+                }
+                this.audioOutput.value = desiredValue;
+            }
         } catch (e) {
             console.warn('[prefs] enumerate audio devices failed:', e);
         }
@@ -776,7 +809,9 @@ export class PreferencesModal {
             midiInput.applyFromSettings(next.midi_input);
             await this.applyLink();
             await this.applyOsc();
-            await applyAudioSinkId(this.audioOutput?.value ?? '');
+            if (supportsAudioOutputSelection()) {
+                await applyAudioSinkId(next.audio.output_device_id ?? null);
+            }
             this.close();
         } catch (e: any) {
             await errorDialog(`Could not save preferences:\n${e}`);
@@ -881,14 +916,15 @@ function bindingLabel(a: PadAssignment): string {
         : midiToNoteName(a.trigger.value).toUpperCase();
 }
 
-async function applyAudioSinkId(deviceId: string): Promise<void> {
-    const ctx = window.strudelApp?.audioManager?.getAudioContext?.() as
-        (AudioContext & {setSinkId?: (id: string) => Promise<void>}) | null | undefined;
-    if (!ctx || typeof ctx.setSinkId !== 'function') return;
-    try {
-        await ctx.setSinkId(deviceId);
-    } catch (e) {
-        console.warn('[prefs] setSinkId failed:', e);
+export function supportsAudioOutputSelection(): boolean {
+    return typeof AudioContext !== 'undefined' && 'setSinkId' in AudioContext.prototype;
+}
+
+async function applyAudioSinkId(deviceId: string | null): Promise<void> {
+    window.strudelApp?.setOutputDevice?.(deviceId);
+    const manager = window.strudelApp?.audioManager;
+    if (manager) {
+        await manager.setOutputDevice(deviceId);
     }
 }
 

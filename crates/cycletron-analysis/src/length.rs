@@ -11,6 +11,7 @@
 
 use serde::Serialize;
 
+use crate::evaluated::{MAX_EVALUATED_HAPS, check_amplification_bounds};
 use crate::execute::execute;
 use crate::form::{parse_pickrestart_labels, parse_pickrestart_slow};
 use crate::inspect::{event_from_hap, smallest_period};
@@ -49,11 +50,17 @@ pub fn detect_pattern_length(
     code: &str,
     max_cycles: usize,
 ) -> Result<Option<PatternLength>, String> {
+    check_amplification_bounds(code)?;
     let max_cycles = max_cycles.clamp(1, 4096);
     let out = execute(code)?;
     let pattern = out.pattern;
-    let bpm = out.tempo.map(|t| t.to_bpm());
-    let spc = out.tempo.map(|t| 1.0 / t.cps);
+    let tempo = out.tempo.filter(|t| t.cps.is_finite() && t.cps > 0.0);
+    let bpm = tempo
+        .map(|t| t.to_bpm())
+        .filter(|b| b.is_finite() && *b > 0.0);
+    let spc = tempo
+        .map(|t| 1.0 / t.cps)
+        .filter(|s| s.is_finite() && *s > 0.0);
 
     // --- 1. pickRestart form total ----------------------------------------
     if let Some(labels) = parse_pickrestart_labels(code) {
@@ -70,9 +77,14 @@ pub fn detect_pattern_length(
     let mut sigs: Vec<String> = Vec::with_capacity(max_cycles.min(512));
     let mut last_onset: Option<usize> = None;
     let mut silent_run = 0usize;
+    let mut total_haps = 0usize;
 
     for c in 0..max_cycles {
         let haps = pattern.query_arc(c as i32, c as i32 + 1);
+        total_haps = total_haps.saturating_add(haps.len());
+        if total_haps > MAX_EVALUATED_HAPS {
+            return Ok(None);
+        }
         let mut parts: Vec<String> = Vec::new();
         let mut has_onset = false;
 

@@ -16,12 +16,12 @@
 import {invoke, isTauri, listen} from './tauri.js';
 import {loadLibraryPacks} from './viz/pack-loader.js';
 import {dismissibleModal} from './modal-utils.js';
-import {escapeHtml} from './html.js';
+import {clampDescription, escapeHtml} from './html.js';
 import {notify} from './notifications.js';
 import {packImport} from './pack-import.js';
 import {openExternal} from './external-link.js';
 import {FREE_SAMPLE_SOURCES} from './sample-sources.js';
-import {errorDialog} from './dialog.js';
+import {confirmDialog, errorDialog} from './dialog.js';
 import type {SampleSetStatus, SampleSetProgress, SampleSetNotice, UserSettings} from './types/tauri-commands.js';
 
 interface PackBankSummary {
@@ -41,6 +41,7 @@ interface PackSummary {
     tags: string[];
     banks: PackBankSummary[];
     enabled: boolean;
+    viz_trusted?: boolean;
     path: string;
 }
 
@@ -59,6 +60,7 @@ export class SamplesModal {
     private setListEl: HTMLElement | null = null;
     private packsListEl: HTMLElement | null = null;
     private packsEmptyEl: HTMLElement | null = null;
+    private packs: PackSummary[] = [];
     private inited = false;
     private cleanup: (() => void) | null = null;
 
@@ -344,6 +346,7 @@ export class SamplesModal {
         }
         try {
             const packs = await invoke<PackSummary[]>('list_packs');
+            this.packs = packs;
             if (!packs.length) {
                 this.packsListEl.innerHTML = '';
                 this.packsEmptyEl.hidden = false;
@@ -394,11 +397,37 @@ export class SamplesModal {
     private async toggle(id: string, enable: boolean, checkbox: HTMLInputElement): Promise<void> {
         try {
             if (enable) {
+                const pack = this.packs.find((p) => p.id === id);
+                let trustViz = Boolean(pack?.viz_trusted);
+                if (pack && (pack.viz?.length ?? 0) > 0 && !pack.viz_trusted) {
+                    const lines = [`${pack.name} v${pack.version} (${pack.id})`];
+                    const desc = clampDescription(pack.description ?? '', 240, 3);
+                    if (desc) lines.push('', desc);
+                    lines.push(
+                        '',
+                        'This pack includes visualizer code that runs inside Cycletron. Trust and enable it?',
+                    );
+                    const confirmed = await confirmDialog(lines.join('\n'), {
+                        title: 'Trust visualizer pack',
+                        okLabel: 'Trust & Enable',
+                        cancelLabel: 'Cancel',
+                        kind: 'warning',
+                    });
+                    if (!confirmed) {
+                        checkbox.checked = false;
+                        return;
+                    }
+                    trustViz = true;
+                }
                 const result = await invoke<{
                     id: string;
                     banks: Array<{name: string; files: string[]}>;
                     skipped: string[];
-                }>('enable_pack', {id});
+                }>('enable_pack', {id, trustViz});
+                if (pack) {
+                    pack.enabled = true;
+                    if (trustViz) pack.viz_trusted = true;
+                }
                 const n = result.banks.length ? await window.strudelApp?.loadPackBanks?.(result.banks) : 0;
                 if (result.skipped.length) {
                     console.warn('[samples] skipped core collisions:', result.skipped);
@@ -409,6 +438,8 @@ export class SamplesModal {
                 void notify('Pack enabled', `${id}: ${parts.join(' · ')}`);
             } else {
                 await invoke('disable_pack', {id});
+                const pack = this.packs.find((p) => p.id === id);
+                if (pack) pack.enabled = false;
                 void notify(
                     'Pack disabled',
                     `${id} will not load on next launch. Restart to unload its banks and visualizers.`,

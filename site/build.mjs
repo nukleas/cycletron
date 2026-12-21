@@ -14,7 +14,7 @@ import {dirname, join} from 'node:path';
 import {REPO_URL, ROOT, installers, loadChangelog, loadRelease, read, section} from './lib/content.mjs';
 import {SITE_URL, esc, formatDate, formatSize, layout} from './lib/layout.mjs';
 import {CHANNEL_URL, demos, playlists} from './lib/demos.mjs';
-import {loadPacks, showTitle, songMeta, writeLibrary} from './lib/library.mjs';
+import {loadPacks, showTitle, songMeta, writeLibrary, writePlayLicenses} from './lib/library.mjs';
 import {SECTION_INTROS, SITE_SECTIONS, loadExamples, onSite} from './lib/examples.mjs';
 import {outline, renderMarkdown} from './lib/markdown.mjs';
 
@@ -497,6 +497,7 @@ if (!process.env.SKIP_APP) {
 }
 cpSync(join(ROOT, 'ui', 'dist-web'), join(DIST, 'play'), {recursive: true});
 const library = writeLibrary(join(DIST, 'play', 'library'), examples, packs);
+writePlayLicenses(join(DIST, 'play', 'licenses'));
 packsPage();
 
 // /play is the app, not a page to index (vercel.json sends it noindex); the
