@@ -94,6 +94,10 @@ pub struct AppState {
     /// Cold-start / early `RunEvent::Opened` file paths queued until `boot.ts`
     /// drains them via `take_launch_files`.
     pub launch_files: Mutex<LaunchFilesState>,
+    /// Currently open `.show.toml` path, tracked from session restore, autosave,
+    /// and Show Pane reads/writes so AI library tools can scope to its folder
+    /// when no song file is open in the main editor.
+    pub active_show_path: Mutex<Option<PathBuf>>,
 }
 
 #[derive(Debug, Default)]
@@ -207,6 +211,7 @@ impl AppState {
             library: Mutex::new(LibrarySettings {
                 schema_version: crate::library::LIBRARY_SCHEMA_VERSION,
                 root: PathBuf::new(),
+                folders: Vec::new(),
             }),
             user_settings: Mutex::new(UserSettings::default()),
             app_data_dir: Mutex::new(None),
@@ -226,6 +231,7 @@ impl AppState {
             authorized_song_dirs: Mutex::new(HashSet::new()),
             authorized_orphan_parts: Mutex::new(HashSet::new()),
             launch_files: Mutex::new(LaunchFilesState::default()),
+            active_show_path: Mutex::new(None),
         }
     }
 
@@ -365,15 +371,24 @@ impl AppState {
             if let Some(fp) = &snap.file_path {
                 self.authorize_read(fp);
             }
-            if let Some(sp) = &snap.show_path {
-                self.authorize_read(Path::new(sp));
+            if let Some(sp) = snap.show_path.as_deref().filter(|s| !s.is_empty()) {
+                let sp_pb = PathBuf::from(sp);
+                self.authorize_read(&sp_pb);
+                *self.active_show_path.lock() = Some(sp_pb);
             }
         }
 
-        // Library: load settings or fall back to {app_data_dir}/library,
-        // then prepare (mkdir + seed Demos/). Same path as set_library_root.
+        // Library: load settings or fall back to {app_data_dir}/library.
+        // Only seed Demos/ when using the default app-data library or when the
+        // folder already carries `.cycletron-demos`. Attached folders are left
+        // untouched on startup.
         let settings = LibrarySettings::load_or_default(&data_dir);
-        if let Err(e) = library::prepare_root(&settings.root) {
+        let def_root = library::default_root(&data_dir);
+        let is_default_root = settings.root == def_root
+            || (library::normalize_path(&settings.root).is_some()
+                && library::normalize_path(&settings.root) == library::normalize_path(&def_root));
+        let should_seed = is_default_root || settings.root.join(".cycletron-demos").is_file();
+        if let Err(e) = library::prepare_root_with_options(&settings.root, should_seed) {
             tracing::warn!(
                 "could not initialize library at {}: {e}",
                 settings.root.display()
@@ -434,6 +449,57 @@ impl AppState {
 
     pub fn library_root(&self) -> PathBuf {
         self.library.lock().root.clone()
+    }
+
+    pub fn attached_folders(&self) -> Vec<PathBuf> {
+        self.library.lock().folders.clone()
+    }
+
+    /// Primary library root followed by all attached workspace folders.
+    pub fn workspace_roots(&self) -> Vec<PathBuf> {
+        let lib = self.library.lock();
+        let mut roots = Vec::with_capacity(1 + lib.folders.len());
+        if !lib.root.as_os_str().is_empty() {
+            roots.push(lib.root.clone());
+        }
+        roots.extend(lib.folders.iter().cloned());
+        roots
+    }
+
+    pub fn is_within_workspace(&self, candidate: &Path) -> bool {
+        let roots = self.workspace_roots();
+        library::within_any(&roots, candidate).is_some()
+    }
+
+    pub fn is_workspace_root(&self, candidate: &Path) -> bool {
+        let Some(cand_norm) = library::normalize_path(candidate) else {
+            return false;
+        };
+        self.workspace_roots()
+            .iter()
+            .any(|r| library::normalize_path(r).as_ref() == Some(&cand_norm))
+    }
+
+    /// Return the attached workspace folder containing the currently open song
+    /// (or active show when no song file is open), if that file lies outside
+    /// `library.root` and inside one of `library.folders`.
+    pub fn active_attached_folder(&self) -> Option<PathBuf> {
+        let active_path = self
+            .session
+            .lock()
+            .file_path
+            .clone()
+            .or_else(|| self.active_show_path.lock().clone())?;
+        let (lib_root, folders) = {
+            let lib = self.library.lock();
+            (lib.root.clone(), lib.folders.clone())
+        };
+        if !lib_root.as_os_str().is_empty() && library::within(&lib_root, &active_path) {
+            return None;
+        }
+        folders
+            .into_iter()
+            .find(|f| f.is_dir() && library::within(f, &active_path))
     }
 
     /// Rebuild the AI client from the active provider profile + keychain key.
@@ -776,5 +842,38 @@ mod tests {
         // Subsequent take is empty, and new arrivals report `true` (already booted).
         assert!(s.take_pending_launch_files().is_empty());
         assert!(s.enqueue_or_ready_launch_files(&["/d.strudel".into()]));
+    }
+
+    #[test]
+    fn active_attached_folder_tracks_open_song_and_show_fallback() {
+        let tmp = tempfile::tempdir().unwrap();
+        let lib = tmp.path().join("lib");
+        let ext_a = tmp.path().join("ext_a");
+        let ext_b = tmp.path().join("ext_b");
+        std::fs::create_dir_all(&lib).unwrap();
+        std::fs::create_dir_all(&ext_a).unwrap();
+        std::fs::create_dir_all(&ext_b).unwrap();
+
+        let s = AppState::new();
+        {
+            let mut settings = s.library.lock();
+            settings.root = lib.clone();
+            settings.folders = vec![ext_a.clone(), ext_b.clone()];
+        }
+
+        assert!(s.active_attached_folder().is_none());
+
+        // Song open inside library.root -> None.
+        s.session.lock().file_path = Some(lib.join("home.strudel"));
+        assert!(s.active_attached_folder().is_none());
+
+        // Song open inside ext_a -> Some(ext_a).
+        s.session.lock().file_path = Some(ext_a.join("sub/live.strudel"));
+        assert_eq!(s.active_attached_folder(), Some(ext_a.clone()));
+
+        // When no song file is open, active_show_path in ext_b activates ext_b.
+        s.session.lock().file_path = None;
+        *s.active_show_path.lock() = Some(ext_b.join("night.show.toml"));
+        assert_eq!(s.active_attached_folder(), Some(ext_b));
     }
 }

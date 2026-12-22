@@ -7,6 +7,7 @@ import {invoke, isTauri, listen} from './tauri.js';
 import {adjustBpm} from './bpm.js';
 import {clearSession, toggleAiPanel} from './ai-bridge.js';
 import {fileManager} from './file-manager.js';
+import {fileExplorer} from './file-explorer.js';
 import {midiLab} from './midi-lab.js';
 import {aboutModal} from './about-modal.js';
 import {preferencesModal} from './preferences.js';
@@ -27,6 +28,7 @@ export async function initMenuEvents(): Promise<void> {
     const simple: Record<string, () => void | Promise<void>> = {
         'menu:new': () => fileManager.newFile(),
         'menu:open': () => fileManager.openFile(),
+        'menu:add_folder': () => { void fileExplorer.promptAddFolder(); },
         'menu:save': async () => { await fileManager.saveCurrent(); },
         'menu:save_as': async () => { await fileManager.saveAs(); },
         'menu:import_midi': () => { void midiLab.openWithPicker(); },

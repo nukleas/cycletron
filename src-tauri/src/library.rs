@@ -5,12 +5,13 @@
 //! outside that root (after symlink resolution) to prevent traversal.
 
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 const LIBRARY_SETTINGS_FILE: &str = "library.json";
-pub const LIBRARY_SCHEMA_VERSION: u32 = 1;
+pub const LIBRARY_SCHEMA_VERSION: u32 = 2;
 
 fn default_schema_version() -> u32 {
     LIBRARY_SCHEMA_VERSION
@@ -21,26 +22,60 @@ pub struct LibrarySettings {
     #[serde(default = "default_schema_version")]
     pub schema_version: u32,
     pub root: PathBuf,
+    #[serde(default)]
+    pub folders: Vec<PathBuf>,
 }
 
 impl LibrarySettings {
+    /// Strip empty entries, exclude duplicates, and drop any entry that
+    /// resolves to `self.root`. Preserves entries whose volumes are currently
+    /// unmounted so offline folders remain in the workspace list.
+    pub fn sanitize_folders(&mut self) {
+        let root_norm = normalize_path(&self.root);
+        let mut seen_raw = HashSet::new();
+        let mut seen_norm = HashSet::new();
+        let mut cleaned = Vec::with_capacity(self.folders.len());
+
+        for folder in std::mem::take(&mut self.folders) {
+            if folder.as_os_str().is_empty() || folder == self.root {
+                continue;
+            }
+            if let Some(norm) = normalize_path(&folder) {
+                if root_norm.as_ref() == Some(&norm) {
+                    continue;
+                }
+                if !seen_norm.insert(norm) {
+                    continue;
+                }
+                seen_raw.insert(folder.clone());
+                cleaned.push(folder);
+            } else if seen_raw.insert(folder.clone()) {
+                cleaned.push(folder);
+            }
+        }
+        self.folders = cleaned;
+    }
+
     pub fn load_or_default(app_data_dir: &Path) -> Self {
         if let Some(mut parsed) =
             crate::fs_util::read_json::<Self>(&app_data_dir.join(LIBRARY_SETTINGS_FILE))
             && !parsed.root.as_os_str().is_empty()
         {
             parsed.schema_version = LIBRARY_SCHEMA_VERSION;
+            parsed.sanitize_folders();
             return parsed;
         }
         Self {
             schema_version: LIBRARY_SCHEMA_VERSION,
             root: default_root(app_data_dir),
+            folders: Vec::new(),
         }
     }
 
     pub fn save(&self, app_data_dir: &Path) -> std::io::Result<()> {
         let mut stamped = self.clone();
         stamped.schema_version = LIBRARY_SCHEMA_VERSION;
+        stamped.sanitize_folders();
         crate::fs_util::write_json_atomic(&app_data_dir.join(LIBRARY_SETTINGS_FILE), &stamped)
     }
 }
@@ -53,17 +88,21 @@ pub fn ensure_root_exists(root: &Path) -> std::io::Result<()> {
     fs::create_dir_all(root)
 }
 
-/// Create the library root (if needed) and seed bundled demos into `Demos/`.
-///
-/// This is the single entry point for “user has a library folder” — called
-/// when the app first loads the configured root and whenever the user picks
-/// a new root (welcome wizard / Preferences). Seeding is idempotent and
-/// never overwrites files the user already has.
-pub fn prepare_root(root: &Path) -> Result<(), String> {
+/// Create the library root (if needed) and optionally seed bundled demos into
+/// `Demos/`. Never creates `Packs/` eagerly; `Packs/` is created on demand when
+/// installing a pack or opening the Packs folder.
+pub fn prepare_root_with_options(root: &Path, seed_demos: bool) -> Result<(), String> {
     ensure_root_exists(root).map_err(|e| format!("create {}: {e}", root.display()))?;
-    crate::demos::seed_into_library(root).map_err(|e| format!("seed demos: {e}"))?;
-    crate::packs::ensure_packs_dir(root)?;
+    if seed_demos {
+        crate::demos::seed_into_library(root).map_err(|e| format!("seed demos: {e}"))?;
+    }
     Ok(())
+}
+
+/// Create the library root (if needed) and seed bundled demos into `Demos/`.
+#[cfg(test)]
+pub fn prepare_root(root: &Path) -> Result<(), String> {
+    prepare_root_with_options(root, true)
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -251,6 +290,17 @@ pub fn within(root: &Path, candidate: &Path) -> bool {
     candidate_canon.starts_with(&root_canon)
 }
 
+/// Return the first existing directory root `r` in `roots` that contains
+/// `candidate` (after symlink canonicalization).
+pub fn within_any<'a, I>(roots: I, candidate: &Path) -> Option<&'a PathBuf>
+where
+    I: IntoIterator<Item = &'a PathBuf>,
+{
+    roots
+        .into_iter()
+        .find(|r| r.is_dir() && within(r, candidate))
+}
+
 /// Open the OS file manager focused on `path`. Falls back to opening the
 /// enclosing folder for files. Errors as a `String` for direct use from
 /// Tauri commands.
@@ -362,5 +412,93 @@ mod tests {
             .collect();
         assert_eq!(names, ["foo.strudel"]);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn v1_settings_upgrade_and_folders_deduplicate() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path().join("data");
+        let root_dir = tmp.path().join("root");
+        let ext_a = tmp.path().join("ext_a");
+        fs::create_dir_all(&data_dir).unwrap();
+        fs::create_dir_all(&root_dir).unwrap();
+        fs::create_dir_all(&ext_a).unwrap();
+
+        // v1 JSON without `folders` loads cleanly as schema v2 with empty `folders`.
+        fs::write(
+            data_dir.join(LIBRARY_SETTINGS_FILE),
+            serde_json::json!({
+                "schema_version": 1,
+                "root": root_dir,
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let loaded = LibrarySettings::load_or_default(&data_dir);
+        assert_eq!(loaded.schema_version, 2);
+        assert_eq!(loaded.root, root_dir);
+        assert!(loaded.folders.is_empty());
+
+        // Saving strips empty entries, duplicates, and any folder matching `root`.
+        let unmounted = tmp.path().join("unmounted_drive").join("songs");
+        let settings = LibrarySettings {
+            schema_version: 2,
+            root: root_dir.clone(),
+            folders: vec![
+                PathBuf::new(),
+                root_dir.clone(),
+                ext_a.clone(),
+                ext_a.join("."),
+                unmounted.clone(),
+                unmounted.clone(),
+            ],
+        };
+        settings.save(&data_dir).unwrap();
+
+        let reloaded = LibrarySettings::load_or_default(&data_dir);
+        assert_eq!(reloaded.schema_version, 2);
+        assert_eq!(reloaded.folders, vec![ext_a, unmounted]);
+    }
+
+    #[test]
+    fn within_any_matches_active_roots_and_blocks_escaping_symlinks() {
+        let tmp = tempfile::tempdir().unwrap();
+        let lib = tmp.path().join("lib");
+        let ext = tmp.path().join("ext");
+        let missing = tmp.path().join("missing_ext");
+        let outside = tmp.path().join("outside");
+        fs::create_dir_all(&lib).unwrap();
+        fs::create_dir_all(&ext).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+
+        let roots = vec![lib.clone(), missing.clone(), ext.clone()];
+        assert_eq!(within_any(&roots, &lib.join("a.strudel")), Some(&lib));
+        assert_eq!(within_any(&roots, &ext.join("sub/b.strudel")), Some(&ext));
+        assert_eq!(within_any(&roots, &missing.join("c.strudel")), None);
+        assert_eq!(within_any(&roots, &outside.join("d.strudel")), None);
+
+        #[cfg(unix)]
+        {
+            let link_out = ext.join("escape_link");
+            std::os::unix::fs::symlink(&outside, &link_out).unwrap();
+            assert_eq!(within_any(&roots, &link_out.join("secret.strudel")), None);
+        }
+    }
+
+    #[test]
+    fn prepare_root_with_options_respects_zero_litter() {
+        let tmp = tempfile::tempdir().unwrap();
+        let clean_root = tmp.path().join("clean_lib");
+        prepare_root_with_options(&clean_root, false).unwrap();
+        assert!(clean_root.is_dir());
+        assert!(!clean_root.join("Demos").exists());
+        assert!(!clean_root.join(".cycletron-demos").exists());
+        assert!(!clean_root.join("Packs").exists());
+
+        let seeded_root = tmp.path().join("seeded_lib");
+        prepare_root(&seeded_root).unwrap();
+        assert!(seeded_root.join("Demos").is_dir());
+        assert!(seeded_root.join(".cycletron-demos").is_file());
+        assert!(!seeded_root.join("Packs").exists());
     }
 }

@@ -8,7 +8,7 @@
  */
 
 import {invoke, isTauri} from './tauri.js';
-import {errorDialog, openPathDialog} from './dialog.js';
+import {errorDialog} from './dialog.js';
 import type {UserSettings, PadAssignment, LlmSettings, ProviderTestResult} from './types/tauri-commands.js';
 import {samplesModal} from './samples-modal.js';
 import {fileExplorer} from './file-explorer.js';
@@ -888,11 +888,12 @@ export class PreferencesModal {
 
     private async changeLibrary(): Promise<void> {
         if (!isTauri) return;
-        const path = await openPathDialog({directory: true});
-        if (!path) return;
-        // Shared write path: persists, refreshes the Files tree, error-dialogs.
-        if (await fileExplorer.setLibraryRoot(path) && this.libraryRoot) {
-            this.libraryRoot.textContent = path;
+        const current = this.libraryRoot?.textContent && this.libraryRoot.textContent !== '—'
+            ? this.libraryRoot.textContent
+            : undefined;
+        const next = await fileExplorer.chooseAndSetLibraryRoot(current);
+        if (next && this.libraryRoot) {
+            this.libraryRoot.textContent = next;
         }
     }
 

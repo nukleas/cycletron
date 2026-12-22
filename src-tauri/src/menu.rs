@@ -61,6 +61,7 @@ pub fn build_app_menu<R: Runtime>(
                 .accelerator("CmdOrCtrl+O")
                 .build(app)?,
         )
+        .item(&MenuItemBuilder::with_id("file.add_folder", "Add Folder…").build(app)?)
         .item(&open_recent)
         .separator()
         .item(
@@ -232,6 +233,7 @@ pub fn handle_menu_event<R: Runtime>(app: &AppHandle<R>, event: MenuEvent) {
         "app.preferences" => "menu:preferences",
         "file.new" => "menu:new",
         "file.open" | "file.recent_open" => "menu:open",
+        "file.add_folder" => "menu:add_folder",
         "file.save" => "menu:save",
         "file.save_as" => "menu:save_as",
         "file.import_midi" => "menu:import_midi",

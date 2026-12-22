@@ -324,7 +324,7 @@ fn is_allowed_recording_dest(
     app_state: &AppState,
     default_rec_dir: Option<&Path>,
 ) -> bool {
-    if library::within(&app_state.library_root(), path) || app_state.is_write_authorized(path) {
+    if app_state.is_within_workspace(path) || app_state.is_write_authorized(path) {
         return true;
     }
     if let Some(data_dir) = app_state.app_data_dir()
@@ -581,7 +581,7 @@ pub fn recording_recover(
     if !is_wav_part_path(&part) {
         return Err(format!("not a partial WAV recording: {part_path}"));
     }
-    let allowed = library::within(&app_state.library_root(), &part)
+    let allowed = app_state.is_within_workspace(&part)
         || app_state
             .app_data_dir()
             .as_deref()

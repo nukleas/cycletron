@@ -81,8 +81,7 @@ pub fn render_video(
         return Err(format!("{show}: not a show file (*.show.toml)"));
     }
     let show_pb = PathBuf::from(&show);
-    let lib_root = app_state.library_root();
-    if !crate::library::within(&lib_root, &show_pb) && !app_state.is_read_authorized(&show_pb) {
+    if !app_state.is_within_workspace(&show_pb) && !app_state.is_read_authorized(&show_pb) {
         return Err(format!(
             "{}: open the show file first before rendering",
             show_pb.display()
@@ -96,7 +95,7 @@ pub fn render_video(
     {
         return Err("Rendered video output path must end in .mp4.".into());
     }
-    if !crate::library::within(&lib_root, &out_pb) && !app_state.is_write_authorized(&out_pb) {
+    if !app_state.is_within_workspace(&out_pb) && !app_state.is_write_authorized(&out_pb) {
         return Err("Choose the output video location in the Save dialog first.".into());
     }
     app_state.authorize_read(&out_pb);
