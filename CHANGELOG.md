@@ -4,6 +4,8 @@ Each release's notes, newest first. Add to `Unreleased` as changes land; `script
 
 ## Unreleased
 
+## 1.0.0-rc.2 (2026-12-21)
+
 ### Files and library
 - **Attach project folders without cluttering them.** **File → Add Folder…** (also in the Files sidebar, Command Palette, or by dragging a song folder onto the window) lists external folders alongside the **Cycletron Library** without creating `Demos/`, `Packs/`, or hidden marker files inside them. Installed packs stay loaded while browsing attached folders, and picking a custom Cycletron Library folder asks whether to copy the bundled demos or keep the folder clean.
 - **Open files from the desktop and terminal.** Double-clicking `.strudel`, `.show.toml`, `.mid`, or `.cycletronpack.zip` files—or passing file paths to `cycletron` on the command line—opens them in the active window.
