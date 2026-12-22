@@ -4,16 +4,25 @@ Each release's notes, newest first. Add to `Unreleased` as changes land; `script
 
 ## Unreleased
 
-### Editor
+### Files and library
+- **Attach project folders without cluttering them.** **File → Add Folder…** (also in the Files sidebar, Command Palette, or by dragging a song folder onto the window) lists external folders alongside the **Cycletron Library** without creating `Demos/`, `Packs/`, or hidden marker files inside them. Installed packs stay loaded while browsing attached folders, and picking a custom Cycletron Library folder asks whether to copy the bundled demos or keep the folder clean.
+- **Open files from the desktop and terminal.** Double-clicking `.strudel`, `.show.toml`, `.mid`, or `.cycletronpack.zip` files—or passing file paths to `cycletron` on the command line—opens them in the active window.
+
+### Editor, MIDI, and playback
 - **Hap-verified pattern simplification.** The **Simplify** modal and live hints compact repeats, inline periodic/weighted runs, templates, and chains with pinpoint diff previews, plus opt-in scale inference and degree conversion—verified so playback stays identical.
+- **Metronome, Ableton Link, and MIDI pad accuracy.** The metronome clicks reliably before the first pattern plays and in `/play/`. Ableton Link bar-wait starts cleanly when armed while stopped and holds fractional tempos without drift. MIDI CC pad bindings fire once on crossing the threshold instead of re-triggering on every higher controller value, and held monitor notes clear when switching MIDI devices.
+- **In-app license notices.** **About Cycletron** (on desktop and in `/play/`) displays the full Cycletron and third-party software and sample license texts directly in the dialog.
 
 ### Web player
 - **Shareable pattern links.** Click **Share** in `/play/` to encode the current pattern into a `#code=…` link and copy it to the clipboard; opening a shared link loads the pattern ready to play. Added a **Download** link to the desktop app in the web header.
 
 ### Shows and rendering
 - **Long multi-song renders no longer fail partway through.** Reusing WASM memory across chunks, caching decoded song audio, and pipelining frames into ffmpeg fix the `Length out of range of buffer` failure on 25+ minute shows. Debug dev-server checks now try every resolved `localhost` address.
+- **Show editor autosave and render fixes.** Unsaved `.show.toml` edits restore after a restart and prompt before closing or switching shows. Video renders honor the active sample set, render dissolve transitions cleanly across chunk boundaries, stop with a clear message if a render worker stalls, and reveal finished videos saved outside the library folder.
 
 ### Assistant and reliability
+- **Active-folder scope and accurate Undo.** When a song or show from an attached folder is open, the assistant can search, read, and save in that folder alongside the Cycletron Library while keeping other attached folders out of scope. One-click **Undo** on assistant turns restores the exact pattern from before the turn across multi-step edits, and long streaming turns no longer cut off after two minutes.
+- **Safer recording, MIDI import, and exports.** If the disk fills up during WAV recording, Cycletron finalizes the complete audio frames captured so far into a playable WAV file. Audio and MIDI exports reject zero or negative durations upfront, and MIDI import handles SMPTE timecode files and overlapping notes on the same pitch cleanly.
 - Eliminated groove false positives in pattern critique and added remix/clutter guidance.
 - Raised the macOS minimum version to **13.3 (Ventura)** with automated browser-compatibility linting and matching Vite build targets.
 - Removed pre-1.0 alpha migration shims and updated Cargo and npm dependencies.
