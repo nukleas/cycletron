@@ -17,5 +17,5 @@ path = "main.rs"
 cycletron-core = { workspace = true }
 cycletron-corpus = { workspace = true }
 cycletron-analysis = { workspace = true }
-walkdir = "2"
+walkdir = "3"
 serde_json = { workspace = true }
