@@ -491,6 +491,17 @@ pub fn get_active_sample_set_manifests(
     Ok(Some(out))
 }
 
+/// The source dirs deleting a set removes: all of them except the ones the
+/// active set plays from. Other sets sharing a source lose it too (the UI names
+/// them first). Keeping sources for every set that lists them would delete
+/// nothing, since each built-in source belongs to two sets.
+fn removable_dirs(target: Vec<PathBuf>, active: &[PathBuf]) -> Vec<PathBuf> {
+    target
+        .into_iter()
+        .filter(|dir| !active.contains(dir))
+        .collect()
+}
+
 /// Delete a downloaded set's cache (definition stays; it can be re-downloaded).
 #[tauri::command]
 pub async fn remove_sample_set(set_id: String, app_handle: tauri::AppHandle) -> Result<(), String> {
@@ -507,23 +518,19 @@ pub async fn remove_sample_set(set_id: String, app_handle: tauri::AppHandle) -> 
     if active == set_id {
         return Err("this set is in use; switch to another set before removing it".into());
     }
-    // Sources are shared: only delete the ones no other set lists.
-    let defs = definitions(&app_handle);
-    let def = defs
-        .iter()
-        .find(|d| d.id == set_id)
-        .ok_or_else(|| format!("unknown sample set '{set_id}'"))?;
-    let root = sets_root(&app_handle)?;
-    let dirs_to_remove: Vec<PathBuf> = def
-        .sources
-        .iter()
-        .filter(|url| {
-            !defs
-                .iter()
-                .any(|other| other.id != set_id && other.sources.iter().any(|u| u == *url))
-        })
-        .map(|url| source_dir(&root, url))
-        .collect();
+    if DOWNLOAD_RUNNING.load(Ordering::SeqCst) {
+        return Err("a sample-set download is running; wait for it to finish".into());
+    }
+    let target = source_dirs(&app_handle, &definition(&app_handle, &set_id)?)?;
+    // The bundled set has no sources; an unknown active id plays the bundled set.
+    let in_use = match definition(&app_handle, &active) {
+        Ok(def) => source_dirs(&app_handle, &def)?,
+        Err(_) => Vec::new(),
+    };
+    let dirs_to_remove = removable_dirs(target, &in_use);
+    if dirs_to_remove.is_empty() {
+        return Err("the active set uses all of this set's samples".into());
+    }
     tauri::async_runtime::spawn_blocking(move || -> Result<(), String> {
         for dir in dirs_to_remove {
             if dir.exists() {
@@ -1186,6 +1193,32 @@ fn dir_stats(dir: &Path) -> (u64, u64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn builtin_dirs(id: &str) -> Vec<PathBuf> {
+        let set = BUILTIN_SETS.iter().find(|b| b.id == id).unwrap();
+        set.sources
+            .iter()
+            .map(|url| source_dir(Path::new("/sets"), url))
+            .collect()
+    }
+
+    #[test]
+    fn deleting_any_builtin_set_removes_its_sources() {
+        for set in BUILTIN_SETS {
+            let dirs = builtin_dirs(set.id);
+            assert_eq!(removable_dirs(dirs.clone(), &[]), dirs, "{}", set.id);
+        }
+    }
+
+    #[test]
+    fn deleting_a_set_keeps_the_active_sets_sources() {
+        let left = removable_dirs(builtin_dirs("strudel-cc"), &builtin_dirs("strudel"));
+        let mut expected = builtin_dirs("vcsl");
+        expected.extend(builtin_dirs("drum-machines"));
+        expected.extend(builtin_dirs("mridangam"));
+        assert_eq!(left, expected);
+        assert!(removable_dirs(builtin_dirs("vcsl"), &builtin_dirs("strudel-cc")).is_empty());
+    }
 
     #[test]
     fn relative_paths_cover_all_manifest_shapes() {

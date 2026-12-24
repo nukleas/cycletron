@@ -25,7 +25,7 @@
 import {invoke, isTauri} from './tauri.js';
 import {scoreText} from './fuzzy.js';
 import {GM_BANK_NAMES} from '../soundfont-tables.js';
-import type {SampleSourceManifest} from './types/tauri-commands.js';
+import type {PackSummary, SampleSourceManifest} from './types/tauri-commands.js';
 
 export type BankSource = 'bundled' | 'set' | 'pack' | 'gm' | 'synth';
 export type BankKind = 'pitched' | 'one-shot' | 'machine-voice' | 'synth' | 'gm';
@@ -62,7 +62,6 @@ export interface Bank {
 }
 
 export interface Catalog {
-    activeSet: string;
     banks: Bank[];
     byName: Map<string, Bank>;
     counts: Record<string, number>;
@@ -173,17 +172,6 @@ function makeBank(
     };
 }
 
-interface PackBankSummary {
-    name: string;
-    files: string[];
-}
-interface PackSummary {
-    id: string;
-    name: string;
-    enabled: boolean;
-    banks: PackBankSummary[];
-}
-
 let cached: Catalog | null = null;
 let pending: Promise<Catalog> | null = null;
 
@@ -208,7 +196,6 @@ export function loadCatalog(): Promise<Catalog> {
 async function build(): Promise<Catalog> {
     const banks: Bank[] = [];
     const byName = new Map<string, Bank>();
-    let activeSet = 'cycletron';
 
     const add = (bank: Bank): void => {
         if (byName.has(bank.name)) {
@@ -232,7 +219,6 @@ async function build(): Promise<Catalog> {
     }
 
     if (sources) {
-        activeSet = sources[0]?.id ?? 'set';
         for (const source of sources) {
             for (const [name, value] of Object.entries(source.manifest)) {
                 if (name.startsWith('_') || byName.has(name)) continue;
@@ -311,7 +297,7 @@ async function build(): Promise<Catalog> {
     const counts: Record<string, number> = {all: banks.length};
     for (const b of banks) counts[b.category] = (counts[b.category] ?? 0) + 1;
 
-    return {activeSet, banks, byName, counts};
+    return {banks, byName, counts};
 }
 
 /** Filter + rank. Empty query keeps catalog order. */

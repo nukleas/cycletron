@@ -242,8 +242,8 @@ Packs live under `{library}/Packs/`. Format: [SAMPLE_PACKS.md](./SAMPLE_PACKS.md
 ### Sample sets — sounding like strudel-rs (and beyond)
 
 The **Samples** manager (⌘⇧P → "Samples…", or the Sounds panel's Manage
-button) is the one place for sample sources: **sample sets** on top,
-**packs** below. Built-in downloadable sets: **strudel-rs** (strudio's
+button) is the one place for sample sources: **packs** on top,
+**sample sets** below. Built-in downloadable sets: **strudel-rs** (strudio's
 defaults — Salamander piano, uzu drumkit, uzu wavetables, Dirt-Samples, ~300
 MB), **strudel.cc** (the website's startup palette: piano, VCSL, 71 drum
 machines, uzu, mridangam, Dirt), and the single packs those are built from —
