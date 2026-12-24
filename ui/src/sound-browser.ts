@@ -257,7 +257,6 @@ export class SoundBrowser {
             const tags = [
                 b.disabled ? '<span class="snd-row-tag" data-flag="disabled">pack off</span>' : '',
                 b.shadowed ? '<span class="snd-row-tag" data-flag="shadowed">shadowed</span>' : '',
-                b.source === 'pack' ? '<span class="snd-row-tag" data-flag="live">live only</span>' : '',
             ].join('');
             el.innerHTML =
                 `<span class="snd-row-caret">${b.auditionable ? (open ? '▾' : '▸') : ''}</span>` +
@@ -275,10 +274,6 @@ export class SoundBrowser {
             if (b.samples[0] && playingKey() === refKey(b.samples[0])) {
                 el.classList.add('is-playing');
                 el.querySelector('.snd-audition')?.classList.add('is-playing');
-            }
-            // A pack bank plays live but is not yet resolved during export.
-            if (b.source === 'pack') {
-                el.dataset.tooltip = `${b.name} · pack ${b.origin} — plays live; not yet included in audio export`;
             }
             return el;
         }

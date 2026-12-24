@@ -63,7 +63,8 @@ Paths cannot escape the pack directory.
 Command palette → **Samples… (sets & packs)**
 
 - Toggle enable (persists to `enabled.json`, loads banks immediately)
-- **Open Packs Folder** / **Reload Enabled**
+- Expand a pack for its version, license, and bank names
+- **Import .zip…** / **Import folder…** / **Open folder**
 - Enabled packs also load at app startup after the core kit
 
 Disable removes the id from `enabled.json`; banks stay in the engine until restart
@@ -133,10 +134,10 @@ recording the source path.
 ## Where to get more samples
 
 The Samples manager links to free sources (Legowelt, Freesound, the Internet
-Archive, SampleRadar, 99Sounds, and VCSL — which is already a built-in set).
+Archive, SampleRadar, 99Sounds). VCSL is already a built-in set.
 
-**Cycletron does not host, mirror, or license any of that audio.** Each entry
-quotes the publisher's own stated terms, which can change; check them before
+**Cycletron does not host, mirror, or license any of that audio.** Each link's
+tooltip gives the publisher's own stated terms, which can change; check them before
 releasing anything made with them. Several of those sources grant use in
 productions but not redistribution, which is exactly why they are links rather
 than downloadable sample sets.
@@ -171,8 +172,9 @@ Built in:
 
 Downloads are stored per *source* under `{app_cache}/sample-sets/sources/`,
 so sets that share a source share one download: after `vcsl`, activating
-`strudel-cc` only fetches what is missing, and deleting a set only removes
-sources no other set lists. (Installs from before this layout are moved over
+`strudel-cc` only fetches what is missing. Deleting a set removes its sources
+except the ones the active set uses; other sets sharing them need downloading
+again, and the confirmation names those sets. (Installs from before this layout are moved over
 automatically.)
 
 Define your own sets in `{app_data}/sample-sets.json`:
@@ -193,11 +195,11 @@ Define your own sets in `{app_data}/sample-sets.json`:
 `github:user/repo[/branch]` resolves to the repo's `strudel.json` on
 raw.githubusercontent.com, like the engine's `samples()` shortcut. Sets appear
 in the Samples manager (⌘⇧P → "Samples…", the Sounds panel's Manage button,
-or Preferences → Samples → Manage). Each row carries an explicit state —
-**active**, **downloaded**, or **not downloaded** — and clicking it does the
-matching thing: switch to it when it is on disk, fetch it when it is not. A set
-must be fully downloaded before it can be activated, and each row shows its own
-progress bar naming the source in flight. Downloads resume (finished files are
+or Preferences → Samples → Manage). Each row has one
+action: **Download** until the set is on disk, then **Use**. Expand a row for its
+description and **Delete download**. A set must be fully downloaded before it can
+be activated, and one set downloads at a time, with progress on its row.
+Downloads resume (finished files are
 kept). Switching sets — from the manager or the command
 palette's "Sample Set: …" entries — reloads the audio engine with the new
 set immediately (export always follows the setting). The manager also holds

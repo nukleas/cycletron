@@ -4,6 +4,12 @@ Each release's notes, newest first. Add to `Unreleased` as changes land; `script
 
 ## Unreleased
 
+### Samples and packs
+- **Simpler Samples window.** Packs come first, each pack and sample set is one line, and details expand on click.
+- **Deleting a downloaded sample set works.** Delete did nothing for the built-in sets. It now frees the space, keeps samples the active set uses, and names any other set that will need downloading again.
+- Pack sounds are no longer labelled "live only" in the Sound Browser; exports already included them.
+- Reopening the Samples window during a download keeps showing its progress.
+
 ## 1.0.0-rc.2 (2026-12-21)
 
 ### Files and library

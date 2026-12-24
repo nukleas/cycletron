@@ -1,16 +1,12 @@
 /**
- * Samples manager — the one place for managing where sounds come from:
+ * Samples manager: the one place for managing where sounds come from.
  *
- *   1. **Sample set** — the base sound world. A registry of manifest-backed
- *      sets (bundled Cycletron, downloadable strudel-rs, user-defined in
- *      sample-sets.json). The active set drives BOTH live playback and
- *      export; switching reloads the audio engine immediately.
- *   2. **Packs** — optional local packs under {library}/Packs/ that add
- *      banks on top of whatever set is active.
+ *   1. **Packs**: local packs under {library}/Packs/ that add banks,
+ *      visualizers, songs and shows on top of the active set.
+ *   2. **Sample set**: the base sounds, bundled or downloaded. The active set
+ *      drives both live playback and export; switching reloads the engine.
  *
- * Browsing what's playable stays in the Sounds sidebar panel; the command
- * palette's "Sample Set: …" entries are quick-switch shortcuts into the
- * same flows.
+ * Browsing what's playable stays in the Sounds panel and browser.
  */
 
 import {invoke, isTauri, listen} from './tauri.js';
@@ -22,27 +18,31 @@ import {packImport} from './pack-import.js';
 import {openExternal} from './external-link.js';
 import {FREE_SAMPLE_SOURCES} from './sample-sources.js';
 import {confirmDialog, errorDialog} from './dialog.js';
-import type {SampleSetStatus, SampleSetProgress, SampleSetNotice, UserSettings} from './types/tauri-commands.js';
+import type {PackSummary, SampleSetStatus, SampleSetProgress, SampleSetNotice, UserSettings} from './types/tauri-commands.js';
 
-interface PackBankSummary {
-    name: string;
-    files: string[];
+/** `3 songs`, `1 song`, or nothing for none. */
+function count(n: number, noun: string): string[] {
+    return n ? [`${n} ${noun}${n === 1 ? '' : 's'}`] : [];
 }
 
-interface PackSummary {
-    viz: Array<{id: string; built: boolean; modes: string[]; palettes: string[]}>;
-    songs: string[];
-    shows: string[];
-    id: string;
-    name: string;
-    version: string;
-    spdx: string;
-    description: string;
-    tags: string[];
-    banks: PackBankSummary[];
-    enabled: boolean;
-    viz_trusted?: boolean;
-    path: string;
+/** Name and meta on one line, the detail behind a disclosure. */
+function rowInfo(name: string, meta: string, detail: string[]): HTMLDetailsElement {
+    const info = document.createElement('details');
+    info.className = 'smp-info';
+    info.innerHTML =
+        `<summary><span class="smp-name">${escapeHtml(name)}</span>` +
+        `<span class="smp-meta">${escapeHtml(meta)}</span></summary>` +
+        detail.map((line) => `<p class="smp-detail">${escapeHtml(line)}</p>`).join('');
+    return info;
+}
+
+function inlineButton(label: string, onClick: () => void): HTMLButtonElement {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'prefs-inline-btn';
+    btn.textContent = label;
+    btn.addEventListener('click', onClick);
+    return btn;
 }
 
 /** Switch the active sample set and reload the audio stack with it. */
@@ -61,6 +61,8 @@ export class SamplesModal {
     private packsListEl: HTMLElement | null = null;
     private packsEmptyEl: HTMLElement | null = null;
     private packs: PackSummary[] = [];
+    /** The running download. The backend allows one at a time. */
+    private download: {set: string; text: string; pct: number} | null = null;
     private inited = false;
     private cleanup: (() => void) | null = null;
 
@@ -87,17 +89,10 @@ export class SamplesModal {
         if (isTauri) {
             void listen<SampleSetProgress>('sample-set-progress', (event) => {
                 const p = event.payload;
-                // Drive the downloading set's own bar: a single shared bar left
-                // the user guessing which set it belonged to.
-                const bar = document.getElementById(`samplesSetBar-${p.set}`);
-                const fill = bar?.firstElementChild as HTMLElement | undefined;
-                if (bar && fill) {
-                    bar.hidden = false;
-                    const pct = p.total > 0 ? Math.round((p.done / p.total) * 100) : 0;
-                    fill.style.width = `${pct}%`;
-                }
-                const status = document.getElementById(`samplesSetStatus-${p.set}`);
-                if (status) status.textContent = `Downloading ${p.source}… ${p.done}/${p.total}`;
+                if (this.download?.set !== p.set) return;
+                this.download.text = `${p.done}/${p.total}`;
+                this.download.pct = p.total > 0 ? Math.round((p.done / p.total) * 100) : 0;
+                this.paintDownload();
             });
 
             // A source can finish having skipped files upstream no longer has.
@@ -118,23 +113,15 @@ export class SamplesModal {
         this.inited = true;
     }
 
-    /** Static link list — Cycletron points at these, it does not ship them. */
+    /** Links only: Cycletron does not ship any of this audio. */
     private renderSources(): void {
-        const el = document.getElementById('samplesSources');
-        if (!el) return;
-        el.innerHTML = FREE_SAMPLE_SOURCES.map((src) => `
-            <li class="snd-source-card">
-                <button type="button" class="snd-source-open" data-url="${escapeHtml(src.url)}">
-                    ${escapeHtml(src.name)} &#8599;
-                </button>
-                <span class="snd-source-blurb">${escapeHtml(src.blurb)}</span>
-                <span class="snd-source-license">${escapeHtml(src.license)}</span>
-                <span class="snd-source-format">${escapeHtml(src.format)}</span>
-            </li>`).join('');
-        el.addEventListener('click', (e) => {
-            const btn = (e.target as Element).closest('.snd-source-open') as HTMLElement | null;
-            if (btn?.dataset.url) void openExternal(btn.dataset.url);
-        });
+        document.getElementById('samplesSources')?.replaceChildren(
+            ...FREE_SAMPLE_SOURCES.map((src) => {
+                const btn = inlineButton(`${src.name} ↗`, () => void openExternal(src.url));
+                btn.dataset.tooltip = src.license;
+                return btn;
+            }),
+        );
     }
 
     async open(): Promise<void> {
@@ -154,17 +141,6 @@ export class SamplesModal {
 
     // -- Sample sets ---------------------------------------------------------
 
-    /**
-     * Render the sample-set registry.
-     *
-     * The state of each set has to be unmissable: a set that is not on disk
-     * cannot be activated (the backend enforces the same rule in
-     * `set_user_settings`), and the previous rendering said so in dim grey next
-     * to a silently-disabled radio — so a set that needed one click to fetch
-     * read as a set that was simply empty. Each row now carries an explicit
-     * state chip, and clicking the row does the obvious thing: activate it if
-     * it is ready, download it if it is not.
-     */
     private async refreshSets(): Promise<void> {
         const container = this.setListEl;
         if (!isTauri || !container) return;
@@ -178,157 +154,104 @@ export class SamplesModal {
             console.warn('[samples] list_sample_sets failed:', e);
             return;
         }
-        container.replaceChildren();
-        for (const set of sets) {
-            container.appendChild(this.setCard(set, active));
-        }
+        container.replaceChildren(...sets.map((set) => this.setRow(set, sets, active)));
+        this.paintDownload();
     }
 
-    /** One set: state chip, action, description, and its own progress bar. */
-    private setCard(set: SampleSetStatus, active: string): HTMLElement {
+    /** One set: its name and size, and the one thing you can do with it. */
+    private setRow(set: SampleSetStatus, sets: SampleSetStatus[], active: string): HTMLElement {
         const isActive = set.id === active;
-        const bundled = set.id === 'cycletron';
-        const ready = bundled || set.ready;
-        const state = isActive ? 'active' : ready ? 'ready' : 'missing';
+        const downloading = this.download?.set === set.id;
+        const size = set.ready && set.bytes ? `${(set.bytes / (1024 * 1024)).toFixed(0)} MB` : '';
 
-        const card = document.createElement('div');
-        card.className = 'snd-set';
-        card.dataset.state = state;
+        const row = document.createElement('div');
+        row.className = 'smp-row';
+        row.dataset.set = set.id;
+        if (isActive) row.dataset.state = 'active';
 
-        const head = document.createElement('div');
-        head.className = 'snd-set-head';
+        const info = rowInfo(set.label, isActive ? ['in use', size].filter(Boolean).join(' · ') : size, [set.description]);
+        row.append(info);
 
-        const radio = document.createElement('input');
-        radio.type = 'radio';
-        radio.name = 'samplesSet';
-        radio.className = 'snd-set-radio';
-        radio.value = set.id;
-        radio.checked = isActive;
-        radio.disabled = !ready;
-        radio.tabIndex = -1;
-        radio.setAttribute('aria-hidden', 'true');
+        if (downloading) {
+            const bar = document.createElement('div');
+            bar.className = 'snd-progress';
+            bar.innerHTML = '<div class="snd-progress-fill"></div>';
+            row.append(bar);
+            return row;
+        }
+        if (!set.ready) {
+            const get = inlineButton('Download', () => void this.downloadSet(set));
+            get.disabled = this.download !== null;
+            row.append(get);
+            return row;
+        }
+        if (isActive) return row;
 
-        const label = document.createElement('span');
-        label.className = 'snd-set-label';
-        label.textContent = set.label;
+        row.append(inlineButton('Use', () => void this.useSet(set.id)));
+        // Deleting keeps what the active set plays from, so offer it only when
+        // something would go.
+        const inUse = new Set(sets.find((s) => s.id === active)?.sources ?? []);
+        const goes = set.sources.filter((url) => !inUse.has(url));
+        if (goes.length) {
+            const alsoLost = sets.filter(
+                (s) => s.id !== set.id && s.ready && s.sources.some((url) => goes.includes(url)),
+            );
+            const remove = inlineButton('Delete download', () => void this.removeSet(set, alsoLost));
+            remove.disabled = this.download !== null;
+            info.append(remove);
+        }
+        return row;
+    }
 
-        const chip = document.createElement('span');
-        chip.className = 'snd-set-chip';
-        chip.textContent = isActive
-            ? 'active'
-            : bundled
-                ? 'built in'
-                : set.ready
-                    ? `downloaded · ${(set.bytes / (1024 * 1024)).toFixed(0)} MB`
-                    : 'not downloaded';
+    /** Write the running download's progress into its row, if it is on screen. */
+    private paintDownload(): void {
+        const d = this.download;
+        if (!d) return;
+        const row = this.setListEl?.querySelector<HTMLElement>(`[data-set="${CSS.escape(d.set)}"]`);
+        const meta = row?.querySelector('.smp-meta');
+        const fill = row?.querySelector<HTMLElement>('.snd-progress-fill');
+        if (meta) meta.textContent = `downloading ${d.text}`;
+        if (fill) fill.style.width = `${d.pct}%`;
+    }
 
-        head.append(radio, label, chip);
+    private async useSet(setId: string): Promise<void> {
+        try {
+            await switchSampleSet(setId);
+        } catch (e) {
+            await errorDialog(`Could not switch sample set:\n${e}`);
+        }
+        await this.refreshSets();
+    }
 
-        // The whole card is the control: click what you want and it either
-        // activates or fetches. A disabled radio explains nothing on its own.
-        const action = document.createElement('button');
-        action.className = 'snd-set-action';
-        action.type = 'button';
-        if (bundled) {
-            action.textContent = isActive ? 'In use' : 'Use';
-            action.disabled = isActive;
-        } else if (!set.ready) {
-            action.textContent = 'Download';
+    private async downloadSet(set: SampleSetStatus): Promise<void> {
+        if (this.download) return;
+        this.download = {set: set.id, text: '…', pct: 0};
+        await this.refreshSets();
+        let error: unknown = null;
+        try {
+            await invoke<SampleSetStatus[]>('download_sample_set', {setId: set.id});
+        } catch (e) {
+            error = e;
+        }
+        this.download = null;
+        await this.refreshSets();
+        if (error) {
+            await errorDialog(`Sample set download failed:\n${error}\n\nRun it again to resume. Finished files are kept.`);
         } else {
-            action.textContent = isActive ? 'In use' : 'Use';
-            action.disabled = isActive;
-        }
-        head.append(action);
-        card.append(head);
-
-        if (set.description) {
-            const desc = document.createElement('p');
-            desc.className = 'snd-set-desc';
-            desc.textContent = set.description;
-            card.append(desc);
-        }
-
-        // Per-set progress, so "which one is downloading" is never a guess.
-        const bar = document.createElement('div');
-        bar.className = 'snd-progress';
-        bar.id = `samplesSetBar-${set.id}`;
-        bar.hidden = true;
-        bar.innerHTML = '<div class="snd-progress-fill"></div>';
-        const status = document.createElement('span');
-        status.className = 'snd-set-status';
-        status.id = `samplesSetStatus-${set.id}`;
-        if (!ready) {
-            // Source count belongs here, not on the button: it hints at how big
-            // the fetch is without competing with the action.
-            const n = set.sources.length;
-            status.textContent = `Download it to make it selectable — ${n} source${n === 1 ? '' : 's'}.`;
-        }
-        card.append(bar, status);
-
-        const activate = (): void => {
-            if (isActive) return;
-            void switchSampleSet(set.id)
-                .then(() => this.refreshSets())
-                .catch(async (e) => {
-                    await errorDialog(`Could not switch sample set:\n${e}`);
-                    await this.refreshSets();
-                });
-        };
-
-        const onPick = (e: Event): void => {
-            if ((e.target as Element).closest('.snd-set-remove')) return;
-            if (ready) activate();
-            else void this.downloadSet(set.id, action);
-        };
-        head.addEventListener('click', onPick);
-        card.addEventListener('keydown', (e) => {
-            if (e.key === 'Enter' || e.key === ' ') {
-                e.preventDefault();
-                onPick(e);
-            }
-        });
-        card.tabIndex = 0;
-        card.setAttribute('role', 'button');
-        card.setAttribute('aria-pressed', String(isActive));
-
-        if (!bundled && set.ready) {
-            const remove = document.createElement('button');
-            remove.className = 'prefs-inline-btn snd-set-remove';
-            remove.type = 'button';
-            remove.textContent = 'Delete';
-            remove.addEventListener('click', (e) => {
-                e.stopPropagation();
-                void this.removeSet(set.id);
-            });
-            head.append(remove);
-        }
-
-        return card;
-    }
-
-    private async downloadSet(setId: string, button: HTMLButtonElement): Promise<void> {
-        if (!isTauri) return;
-        button.disabled = true;
-        button.textContent = 'Downloading…';
-        const status = document.getElementById(`samplesSetStatus-${setId}`);
-        if (status) status.textContent = 'Starting…';
-        try {
-            await invoke<SampleSetStatus[]>('download_sample_set', {setId});
-            // A set is downloaded in order to be used; say it is ready to go
-            // rather than leaving the user to work out what changed.
-            void notify('Sample set ready', `${setId} is downloaded — select it to switch.`);
-        } catch (e: any) {
-            await errorDialog(`Sample set download failed:\n${e}\n\nRun it again to resume — finished files are kept.`);
-        } finally {
-            await this.refreshSets();
+            void notify('Sample set ready', `${set.label} is downloaded. Choose Use to switch to it.`);
         }
     }
 
-    private async removeSet(setId: string): Promise<void> {
-        if (!isTauri) return;
+    private async removeSet(set: SampleSetStatus, alsoLost: SampleSetStatus[]): Promise<void> {
+        const lines = [`Delete the downloaded samples for ${set.label}?`];
+        if (alsoLost.length) {
+            lines.push('', `These sets share samples with it and will need downloading again: ${alsoLost.map((s) => s.label).join(', ')}.`);
+        }
+        const ok = await confirmDialog(lines.join('\n'), {title: 'Delete sample set', okLabel: 'Delete', cancelLabel: 'Cancel', kind: 'warning'});
+        if (!ok) return;
         try {
-            await invoke<void>('remove_sample_set', {setId});
-        } catch (e: any) {
+            await invoke<void>('remove_sample_set', {setId: set.id});
+        } catch (e) {
             await errorDialog(`Could not delete the sample set:\n${e}`);
         }
         await this.refreshSets();
@@ -351,47 +274,43 @@ export class SamplesModal {
                 this.packsListEl.innerHTML = '';
                 this.packsEmptyEl.hidden = false;
                 this.packsEmptyEl.textContent =
-                    'No packs installed. Use Install from Folder… or place a pack under Packs/ (see docs/SAMPLE_PACKS.md).';
+                    'No packs installed. Import one, or drop a .zip or folder onto the window.';
                 return;
             }
             this.packsEmptyEl.hidden = true;
-            this.packsListEl.innerHTML = packs
-                .map((p) => {
-                    const samples = p.banks.reduce((n, b) => n + b.files.length, 0);
-                    const names = p.banks.map((b) => escapeHtml(b.name)).join(', ');
-                    const sections: string[] = [];
-                    if (p.banks.length) sections.push(`${p.banks.length} banks · ${samples} samples — ${names}`);
-                    for (const v of p.viz ?? []) {
-                        sections.push(`visualizers — ${v.modes.map(escapeHtml).join(', ')}${v.built ? '' : ' (not built)'}`);
-                    }
-                    if (p.songs?.length) sections.push(`${p.songs.length} song${p.songs.length === 1 ? '' : 's'}`);
-                    if (p.shows?.length) sections.push(`${p.shows.length} show${p.shows.length === 1 ? '' : 's'}`);
-                    const banks = sections.join(' · ');
-                    const checked = p.enabled ? 'checked' : '';
-                    return `<label class="packs-row">
-                        <input type="checkbox" data-pack-id="${escapeHtml(p.id)}" ${checked} />
-                        <span class="packs-row-body">
-                            <span class="packs-row-title">${escapeHtml(p.name)}
-                                <span class="packs-row-meta">${escapeHtml(p.id)} · ${escapeHtml(p.spdx)} · v${escapeHtml(p.version)}</span>
-                            </span>
-                            <span class="packs-row-banks">${banks || '—'}</span>
-                        </span>
-                    </label>`;
-                })
-                .join('');
-
-            this.packsListEl.querySelectorAll<HTMLInputElement>('input[data-pack-id]').forEach((el) => {
-                el.addEventListener('change', () => {
-                    const id = el.dataset.packId;
-                    if (!id) return;
-                    void this.toggle(id, el.checked, el);
-                });
-            });
+            this.packsListEl.replaceChildren(...packs.map((p) => this.packRow(p)));
         } catch (e) {
             this.packsListEl.innerHTML = '';
             this.packsEmptyEl.hidden = false;
             this.packsEmptyEl.textContent = String(e);
         }
+    }
+
+    private packRow(p: PackSummary): HTMLElement {
+        const modes = p.viz.flatMap((v) => v.modes);
+        const meta = [
+            ...count(p.banks.length, 'bank'),
+            ...count(modes.length, 'visualizer'),
+            ...count(p.songs.length, 'song'),
+            ...count(p.shows.length, 'show'),
+        ].join(' · ');
+        const detail = [`${p.id} · v${p.version} · ${p.spdx}`];
+        const desc = clampDescription(p.description, 240, 3);
+        if (desc) detail.unshift(desc);
+        if (p.banks.length) detail.push(`Banks: ${p.banks.map((b) => b.name).join(', ')}`);
+        if (modes.length) detail.push(`Visualizers: ${modes.join(', ')}`);
+        const unbuilt = p.viz.filter((v) => !v.built).map((v) => v.id);
+        if (unbuilt.length) detail.push(`Not built: ${unbuilt.join(', ')}`);
+
+        const row = document.createElement('div');
+        row.className = 'smp-row';
+        const box = document.createElement('input');
+        box.type = 'checkbox';
+        box.checked = p.enabled;
+        box.setAttribute('aria-label', `Enable ${p.name}`);
+        box.addEventListener('change', () => void this.toggle(p.id, box.checked, box));
+        row.append(box, rowInfo(p.name, meta, detail));
+        return row;
     }
 
     private async toggle(id: string, enable: boolean, checkbox: HTMLInputElement): Promise<void> {
@@ -428,21 +347,22 @@ export class SamplesModal {
                     pack.enabled = true;
                     if (trustViz) pack.viz_trusted = true;
                 }
-                const n = result.banks.length ? await window.strudelApp?.loadPackBanks?.(result.banks) : 0;
+                if (result.banks.length) await window.strudelApp?.loadPackBanks?.(result.banks);
                 if (result.skipped.length) {
                     console.warn('[samples] skipped core collisions:', result.skipped);
                 }
                 const viz = await loadLibraryPacks((pid, message) => notify('Visualizer pack failed', `${pid}: ${message}`));
-                const parts = [`${n ?? 0} samples`];
+                const parts = count(result.banks.length, 'bank');
                 if (viz.length) parts.push(`visualizers ${viz.join(', ')} ready`);
-                void notify('Pack enabled', `${id}: ${parts.join(' · ')}`);
+                void notify('Pack enabled', [pack?.name ?? id, ...parts].join(' · '));
             } else {
                 await invoke('disable_pack', {id});
                 const pack = this.packs.find((p) => p.id === id);
                 if (pack) pack.enabled = false;
+                const loaded = pack && (pack.banks.length || pack.viz.length);
                 void notify(
                     'Pack disabled',
-                    `${id} will not load on next launch. Restart to unload its banks and visualizers.`,
+                    `${pack?.name ?? id}${loaded ? ': restart to unload its banks and visualizers.' : ''}`,
                 );
             }
             document.dispatchEvent(new CustomEvent('sounds:changed'));

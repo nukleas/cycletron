@@ -270,6 +270,23 @@ export interface SampleSetNotice {
     firstError: string;
 }
 
+/** Mirror of `packs::PackSummary`: an installed pack, enabled or not. */
+export interface PackSummary {
+    id: string;
+    name: string;
+    version: string;
+    spdx: string;
+    description: string;
+    tags: string[];
+    banks: Array<{name: string; files: string[]}>;
+    viz: Array<{id: string; built: boolean; modes: string[]; palettes: string[]}>;
+    songs: string[];
+    shows: string[];
+    enabled: boolean;
+    viz_trusted: boolean;
+    path: string;
+}
+
 /** One source of the active downloaded set (`get_active_sample_set_manifests`). */
 export interface SampleSourceManifest {
     id: string;

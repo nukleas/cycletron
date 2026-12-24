@@ -783,14 +783,8 @@ export class PreferencesModal {
                 await invoke<void>('set_provider_key', {provider: this.currentProviderId, key: typedKey});
                 if (this.apiKey) this.apiKey.value = '';
             }
-            const prevSampleSet = this.loaded?.samples?.active ?? 'cycletron';
             const prevTempo = this.loaded?.audio?.default_tempo;
             await invoke<void>('set_user_settings', {settings: next});
-            if (next.samples.active !== prevSampleSet) {
-                // Reload the audio stack so live playback picks up the new
-                // set right away (export already follows the setting).
-                void window.strudelApp?.reloadSampleSet?.();
-            }
             await this.refreshKeyStatus(this.currentProviderId);
             // Let the AI panel wire/unwire itself to match the consent flag.
             document.dispatchEvent(new CustomEvent('ai-consent:changed'));

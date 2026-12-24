@@ -251,8 +251,8 @@ const COMMANDS: Item[] = [
 async function collectItems(): Promise<Item[]> {
     const out: Item[] = COMMANDS.filter((c) => isTauri || !c.desktopOnly);
 
-    // Sample sets: one switch entry per downloaded set, a download entry for
-    // the rest (the download UI with progress lives in Preferences).
+    // Sample sets: one switch entry per downloaded set. Downloads live in the
+    // Samples modal.
     if (isTauri) {
         try {
             const [sets, settings] = await Promise.all([
@@ -261,22 +261,14 @@ async function collectItems(): Promise<Item[]> {
             ]);
             const active = settings.samples?.active ?? 'cycletron';
             for (const set of sets) {
-                if (set.ready) {
-                    out.push({
-                        id: `sampleset:${set.id}`,
-                        title: `Sample Set: ${set.label}`,
-                        subtitle: set.id === active ? 'active' : 'switch — reloads the audio engine',
-                        section: 'Commands',
-                        run: () => switchSampleSet(set.id),
-                    });
-                } else {
-                    out.push({
-                        id: `sampleset:${set.id}`,
-                        title: `Sample Set: Download ${set.label}…`,
-                        section: 'Commands',
-                        run: () => samplesModal.open(),
-                    });
-                }
+                if (!set.ready) continue;
+                out.push({
+                    id: `sampleset:${set.id}`,
+                    title: `Sample Set: ${set.label}`,
+                    subtitle: set.id === active ? 'active' : 'switch — reloads the audio engine',
+                    section: 'Commands',
+                    run: () => switchSampleSet(set.id),
+                });
             }
         } catch (e) {
             console.debug('[command-palette] list_sample_sets failed:', e);
