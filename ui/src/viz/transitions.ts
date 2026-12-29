@@ -6,6 +6,7 @@
  */
 
 import {hash32, rand01, type VizServices} from '@cycletron/viz-sdk';
+import {readbackCanvasOptions} from './canvas.js';
 
 export const TRANSITION_KINDS = ['cut', 'flash', 'fade', 'black', 'glitch'] as const;
 export type TransitionKind = typeof TRANSITION_KINDS[number];
@@ -123,7 +124,7 @@ export class Transitions {
             dst.width = source.width;
             dst.height = source.height;
         }
-        const k = dst.getContext('2d', {willReadFrequently: true})!;
+        const k = dst.getContext('2d', readbackCanvasOptions())!;
         k.drawImage(source, 0, 0);
         return dst;
     }

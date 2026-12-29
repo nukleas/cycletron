@@ -14,6 +14,7 @@ import {ActiveLocations} from './active-locations.js';
 import {direct, type Director, showCode} from './show/director.js';
 import type {Cue, ShowSong} from './show/show.js';
 import {advanceScanlines, bandEnergies, paintFrame} from './viz/frame.js';
+import {readbackCanvasOptions} from './viz/canvas.js';
 import {decodeMonoAudio, OfflineAnalyser, type MonoPcm} from './viz/offline-analyser.js';
 import {applyFinish, wash} from './viz/finish.js';
 import {paletteTheme} from './viz/palettes.js';
@@ -181,9 +182,10 @@ export class OfflineRender {
         pattern: ReturnType<typeof parsePattern>} | null = null;
 
     constructor(private readonly canvas: HTMLCanvasElement) {
-        // CPU raster from the start: Chrome otherwise moves a canvas off the GPU
-        // once it sees repeated readbacks, shifting pixels mid-render.
-        this.ctx = canvas.getContext('2d', {alpha: false, willReadFrequently: true})!;
+        // CPU raster from the start on Chromium (which otherwise demotes a
+        // canvas mid-render after repeated readbacks), but GPU-backed on macOS
+        // WebKit where `willReadFrequently: true` corrupts concurrent windows.
+        this.ctx = canvas.getContext('2d', readbackCanvasOptions({alpha: false}))!;
     }
 
     async setup(opts: RenderSetup): Promise<void> {

@@ -4,6 +4,9 @@ Each release's notes, newest first. Add to `Unreleased` as changes land; `script
 
 ## Unreleased
 
+### Shows and rendering
+- **Fixed staticy scanline bands and stroke glitches in macOS video renders.** Multi-job renders on macOS now keep each render canvas GPU-backed instead of sharing CPU raster state across windows, eliminating erratic colored horizontal lines and speeding up macOS renders.
+
 ### Samples and packs
 - **Simpler Samples window.** Packs come first, each pack and sample set is one line, and details expand on click.
 - **Deleting a downloaded sample set works.** Delete did nothing for the built-in sets. It now frees the space, keeps samples the active set uses, and names any other set that will need downloading again.

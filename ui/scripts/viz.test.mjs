@@ -400,3 +400,25 @@ test('Transitions snapshots outgoing composite frames across back-to-back 1-bar 
     live.apply(liveScreen.ctx, services, {kind: 'fade', p: 0, since: 0}, true, takeC);
     assert.ok(Math.abs(liveScreen.canvas.pixel - liveShotBFinal) < 1e-6);
 });
+
+test('readbackCanvasOptions disables willReadFrequently on macOS WebKit only', async () => {
+    const {preferCpuCanvas2d, readbackCanvasOptions} = await server.ssrLoadModule('/src/viz/canvas.ts');
+
+    const macWkWebView = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko)';
+    const macSafari = `${macWkWebView} Version/18.4 Safari/605.1.15`;
+    const macChrome = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/135.0.0.0 Safari/537.36';
+    const winWebView2 = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/135.0.0.0 Safari/537.36 Edg/135.0.0.0';
+    const linuxWebKitGtk = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15 (KHTML, like Gecko)';
+    const macFirefox = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:136.0) Gecko/20100101 Firefox/136.0';
+
+    assert.equal(preferCpuCanvas2d(macWkWebView), false);
+    assert.equal(preferCpuCanvas2d(macSafari), false);
+    assert.equal(preferCpuCanvas2d(macChrome), true);
+    assert.equal(preferCpuCanvas2d(winWebView2), true);
+    assert.equal(preferCpuCanvas2d(linuxWebKitGtk), true);
+    assert.equal(preferCpuCanvas2d(macFirefox), true);
+
+    assert.deepEqual(readbackCanvasOptions({alpha: false}, macWkWebView), {alpha: false, willReadFrequently: false});
+    assert.deepEqual(readbackCanvasOptions({alpha: false}, macChrome), {alpha: false, willReadFrequently: true});
+    assert.deepEqual(readbackCanvasOptions({}, winWebView2), {willReadFrequently: true});
+});

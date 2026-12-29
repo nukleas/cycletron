@@ -31,6 +31,7 @@ import {
     type VizServices,
 } from '@cycletron/viz-sdk';
 import {SpectrumSampler} from './flame-graph/spectrum.js';
+import {readbackCanvasOptions} from '../canvas.js';
 
 const GLYPHS = [' ', '.', ':', '-', '=', '+', '|', '/', '\\', 'x', 'X', '$', '&', '#', '@', 'o', '*'] as const;
 const G = Object.fromEntries(GLYPHS.map((g, i) => [g, i])) as Record<(typeof GLYPHS)[number], number>;
@@ -252,7 +253,7 @@ class LogoMode implements VizMode {
         const canvas = document.createElement('canvas');
         canvas.width = cols * over;
         canvas.height = WORD_ROWS * over;
-        const g = canvas.getContext('2d', {willReadFrequently: true})!;
+        const g = canvas.getContext('2d', readbackCanvasOptions())!;
         // Draw in frame pixels; the canvas holds `over`² samples per cell.
         g.setTransform(over / cw, 0, 0, over / ch, 0, 0);
         const size = WORD_ROWS * ch * 0.95;
