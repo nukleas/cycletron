@@ -4,6 +4,8 @@ Each release's notes, newest first. Add to `Unreleased` as changes land; `script
 
 ## Unreleased
 
+## 1.0.0-rc.3 (2026-12-28)
+
 ### Shows and rendering
 - **Fixed staticy scanline bands and stroke glitches in macOS video renders.** Multi-job renders on macOS now keep each render canvas GPU-backed instead of sharing CPU raster state across windows, eliminating erratic colored horizontal lines and speeding up macOS renders.
 
