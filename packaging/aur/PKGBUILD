@@ -8,8 +8,8 @@
 # pkgver 0.1.0alpha.N; _tag keeps the real tag for the download URL.
 
 pkgname=cycletron-bin
-_tag=1.0.0-rc.1
-pkgver=1.0.0rc.1
+_tag=1.0.0-rc.3
+pkgver=1.0.0rc.3
 pkgrel=1
 pkgdesc="Live coding for music, built on Rust — fast native desktop instrument"
 arch=('x86_64')
@@ -20,7 +20,7 @@ provides=('cycletron')
 conflicts=('cycletron')
 options=('!strip')
 source=("https://github.com/nukleas/cycletron/releases/download/v${_tag}/Cycletron_${_tag}_amd64.deb")
-sha256sums=('0eaaa61188f4c8e46ebbc57946306326df414dda57d837cb0df0325189c81ae8')
+sha256sums=('d669c06e2ba6d093c12fc4e666c40a67ba4cd132ea08a66a01f3fa094e957db2')
 
 package() {
     bsdtar -xf data.tar.gz -C "$pkgdir"
